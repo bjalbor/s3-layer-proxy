@@ -5,6 +5,7 @@ package overlay
 
 import (
 	"context"
+	"log"
 	"sort"
 	"time"
 
@@ -26,24 +27,68 @@ type Backend struct {
 	store   *layer.Store
 	buckets *bucketCache
 	now     func() time.Time
+
+	stop chan struct{}
+	done chan struct{}
 }
 
 var _ backend.Backend = (*Backend)(nil)
 
-// New erzeugt das Overlay-Backend. Shutdown schließt store.
-func New(src source.Reader, store *layer.Store, bucketCacheTTL time.Duration) *Backend {
-	return &Backend{
+// Options steuert das Backend.
+type Options struct {
+	// BucketCacheTTL: wie lange die Existenz eines Buckets gecacht wird (0 = kein Cache).
+	BucketCacheTTL time.Duration
+	// MultipartMaxAge: Multipart-Uploads, die länger laufen, werden entfernt (0 = nie).
+	MultipartMaxAge time.Duration
+}
+
+// New erzeugt das Overlay-Backend und startet ggf. das Aufräumen verwaister
+// Multipart-Uploads. Shutdown beendet es und schließt store.
+func New(src source.Reader, store *layer.Store, opts Options) *Backend {
+	b := &Backend{
 		src:     src,
 		store:   store,
-		buckets: newBucketCache(src, bucketCacheTTL),
+		buckets: newBucketCache(src, opts.BucketCacheTTL),
 		now:     func() time.Time { return time.Now().UTC().Truncate(time.Second) },
+		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
 	}
+	go b.cleanupLoop(opts.MultipartMaxAge)
+	return b
 }
 
 func (b *Backend) String() string { return "s3-layer-proxy" }
 
 // Shutdown wird von versitygw beim Beenden aufgerufen.
-func (b *Backend) Shutdown() { _ = b.store.Close() }
+func (b *Backend) Shutdown() {
+	close(b.stop)
+	<-b.done
+	_ = b.store.Close()
+}
+
+// cleanupLoop entfernt regelmäßig Multipart-Uploads, die älter als maxAge sind.
+func (b *Backend) cleanupLoop(maxAge time.Duration) {
+	defer close(b.done)
+	if maxAge <= 0 {
+		<-b.stop
+		return
+	}
+	interval := min(max(maxAge/4, time.Minute), time.Hour)
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		if n, err := b.store.CleanupUploads(time.Now().Add(-maxAge)); err != nil {
+			log.Printf("aufräumen verwaister multipart-uploads: %v", err)
+		} else if n > 0 {
+			log.Printf("%d verwaiste multipart-uploads entfernt", n)
+		}
+		select {
+		case <-b.stop:
+			return
+		case <-t.C:
+		}
+	}
+}
 
 // --- Buckets (1:1 aus der Quelle) ---
 

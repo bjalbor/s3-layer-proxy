@@ -110,7 +110,9 @@ func newTestBackend(t *testing.T, src *listSource) (*Backend, *layer.Store) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	return New(src, store, 0), store
+	b := New(src, store, Options{})
+	t.Cleanup(func() { close(b.stop); <-b.done })
+	return b, store
 }
 
 func localPut(t *testing.T, s *layer.Store, key string) {

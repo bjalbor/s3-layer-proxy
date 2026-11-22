@@ -55,11 +55,12 @@ func (b *Backend) HeadObject(ctx context.Context, in *s3.HeadObjectInput) (*s3.H
 	if err != nil {
 		return nil, err
 	}
-	start, length, valid, err := backend.ParseObjectRange(e.Size, aws.ToString(in.Range))
+	start, length, valid, err := localRange(e, aws.ToString(in.Range), in.PartNumber)
 	if err != nil {
 		return nil, err
 	}
 	out.ContentLength = &length
+	out.PartsCount = partsCount(e, in.PartNumber)
 	if valid {
 		out.ContentRange = contentRange(start, length, e.Size)
 	}
@@ -93,12 +94,13 @@ func (b *Backend) GetObject(ctx context.Context, in *s3.GetObjectInput) (*s3.Get
 		}
 		return nil, err
 	}
-	start, length, valid, err := backend.ParseObjectRange(e.Size, aws.ToString(in.Range))
+	start, length, valid, err := localRange(e, aws.ToString(in.Range), in.PartNumber)
 	if err != nil {
 		f.Close()
 		return nil, err
 	}
 	out.ContentLength = &length
+	out.PartsCount = partsCount(e, in.PartNumber)
 	if valid {
 		out.ContentRange = contentRange(start, length, e.Size)
 	} else if in.ChecksumMode == types.ChecksumModeEnabled {
@@ -133,6 +135,53 @@ func (b *Backend) getFromSource(ctx context.Context, in *s3.GetObjectInput) (*s3
 		}, err
 	}
 	return out, err
+}
+
+// GetObjectTagging: Tags werden nicht unterstützt (für Nextcloud nicht
+// notwendig, siehe CLAUDE.md); für existierende Objekte wird eine leere
+// Tag-Liste geliefert. Die aws cli fragt die Tags vor Multipart-Kopien
+// (ab 8 MiB) und bei "s3 mv" ab und bricht ohne Antwort ab.
+func (b *Backend) GetObjectTagging(ctx context.Context, bucket, key, versionID string) (map[string]string, error) {
+	if versionID != "" {
+		return nil, s3err.GetAPIError(s3err.ErrNotImplemented)
+	}
+	if _, err := b.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)}); err != nil {
+		return nil, err
+	}
+	return map[string]string{}, nil
+}
+
+// localRange bestimmt den zu liefernden Ausschnitt eines Layer-Objekts aus
+// Range-Header oder partNumber (bei Objekten aus Multipart-Uploads der
+// jeweilige Part, sonst ist nur Part 1 = ganzes Objekt gültig).
+func localRange(e layer.Entry, rng string, partNumber *int32) (start, length int64, ranged bool, err error) {
+	if partNumber == nil || *partNumber <= 0 {
+		return backend.ParseObjectRange(e.Size, rng)
+	}
+	if rng != "" {
+		return 0, 0, false, s3err.GetAPIError(s3err.ErrInvalidRequest)
+	}
+	pn := int(*partNumber)
+	if len(e.PartSizes) == 0 {
+		if pn != 1 {
+			return 0, 0, false, s3err.GetAPIError(s3err.ErrInvalidPartNumberRange)
+		}
+		return 0, e.Size, false, nil
+	}
+	if pn > len(e.PartSizes) {
+		return 0, 0, false, s3err.GetAPIError(s3err.ErrInvalidPartNumberRange)
+	}
+	for _, sz := range e.PartSizes[:pn-1] {
+		start += sz
+	}
+	return start, e.PartSizes[pn-1], true, nil
+}
+
+func partsCount(e layer.Entry, partNumber *int32) *int32 {
+	if partNumber == nil || len(e.PartSizes) == 0 {
+		return nil
+	}
+	return aws.Int32(int32(len(e.PartSizes)))
 }
 
 // sectionReadCloser liest einen Ausschnitt und schließt die Datei.

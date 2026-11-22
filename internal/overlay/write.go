@@ -41,22 +41,9 @@ func (b *Backend) PutObject(ctx context.Context, in s3response.PutObjectInput) (
 		body = hr
 	}
 
-	// Bei bedingtem PUT den Zustand der Quelle vorab ermitteln (nur relevant,
-	// wenn der Layer keinen Eintrag hat); die eigentliche Prüfung erfolgt
-	// atomar im Commit.
-	var check func(*layer.Entry) error
-	if nonEmpty(in.IfMatch) != nil || nonEmpty(in.IfNoneMatch) != nil {
-		srcETag, srcExists, err := b.sourceETag(ctx, bucket, key)
-		if err != nil {
-			return s3response.PutObjectOutput{}, err
-		}
-		check = func(old *layer.Entry) error {
-			etag, exists := srcETag, srcExists
-			if old != nil {
-				etag, exists = old.ETag, old.State == layer.Live
-			}
-			return checkWritePreconditions(etag, exists, in.IfMatch, in.IfNoneMatch)
-		}
+	check, err := b.writeCheck(ctx, bucket, key, in.IfMatch, in.IfNoneMatch)
+	if err != nil {
+		return s3response.PutObjectOutput{}, err
 	}
 
 	st, err := b.store.Stage(body)
@@ -161,6 +148,27 @@ func (b *Backend) sourceETag(ctx context.Context, bucket, key string) (string, b
 	default:
 		return "", false, err
 	}
+}
+
+// writeCheck liefert für bedingte Schreibzugriffe (If-Match/If-None-Match) die
+// Prüffunktion für layer.Commit, sonst nil. Der Zustand der Quelle wird vorab
+// ermittelt (nur relevant, wenn der Layer keinen Eintrag hat); die eigentliche
+// Prüfung erfolgt atomar in der Schreibtransaktion.
+func (b *Backend) writeCheck(ctx context.Context, bucket, key string, ifMatch, ifNoneMatch *string) (func(*layer.Entry) error, error) {
+	if nonEmpty(ifMatch) == nil && nonEmpty(ifNoneMatch) == nil {
+		return nil, nil
+	}
+	srcETag, srcExists, err := b.sourceETag(ctx, bucket, key)
+	if err != nil {
+		return nil, err
+	}
+	return func(old *layer.Entry) error {
+		etag, exists := srcETag, srcExists
+		if old != nil {
+			etag, exists = old.ETag, old.State == layer.Live
+		}
+		return checkWritePreconditions(etag, exists, ifMatch, ifNoneMatch)
+	}, nil
 }
 
 // checkWritePreconditions wertet If-Match/If-None-Match eines schreibenden

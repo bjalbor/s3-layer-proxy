@@ -62,5 +62,5 @@ func (s *Store) recover() error {
 	if removed > 0 {
 		log.Printf("layer: %d verwaiste Objektdateien entfernt", removed)
 	}
-	return nil
+	return s.recoverUploads()
 }

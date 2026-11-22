@@ -55,6 +55,9 @@ type Entry struct {
 	ChecksumAlgorithm string `json:"checksumAlgorithm,omitempty"` // z. B. CRC64NVME
 	ChecksumType      string `json:"checksumType,omitempty"`      // FULL_OBJECT / COMPOSITE
 	Checksum          string `json:"checksum,omitempty"`
+
+	// PartSizes ist bei Objekten aus Multipart-Uploads gesetzt (GET/HEAD mit partNumber).
+	PartSizes []int64 `json:"partSizes,omitempty"`
 }
 
 var bucketObjects = []byte("objects")
@@ -68,7 +71,7 @@ type Store struct {
 // Open öffnet (bzw. legt an) den Layer in dir und räumt Reste eines
 // vorherigen Absturzes auf.
 func Open(dir string) (*Store, error) {
-	for _, d := range []string{"objects", "tmp"} {
+	for _, d := range []string{"objects", "tmp", "uploads"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o750); err != nil {
 			return nil, fmt.Errorf("layer: verzeichnis anlegen: %w", err)
 		}
@@ -78,7 +81,10 @@ func Open(dir string) (*Store, error) {
 		return nil, fmt.Errorf("layer: index öffnen: %w", err)
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
-		_, err := tx.CreateBucketIfNotExists(bucketObjects)
+		if _, err := tx.CreateBucketIfNotExists(bucketObjects); err != nil {
+			return err
+		}
+		_, err := tx.CreateBucketIfNotExists(bucketUploads)
 		return err
 	})
 	if err != nil {

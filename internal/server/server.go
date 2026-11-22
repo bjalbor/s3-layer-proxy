@@ -34,7 +34,10 @@ func New(cfg config.Config) (*Server, error) {
 	}
 	guard := source.NewGuard(nil)
 	src := source.New(cfg.Source, guard)
-	return &Server{cfg: cfg, Guard: guard, Backend: overlay.New(src, store, cfg.BucketCacheTTL)}, nil
+	return &Server{cfg: cfg, Guard: guard, Backend: overlay.New(src, store, overlay.Options{
+		BucketCacheTTL:  cfg.BucketCacheTTL,
+		MultipartMaxAge: cfg.MultipartMaxAge,
+	})}, nil
 }
 
 // Run startet das Gateway und blockiert, bis ctx beendet wird.
