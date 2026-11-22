@@ -6,6 +6,8 @@ Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-11-22
+
 ### Added
 
 - S3-Endpoint (SigV4) mit lesendem Durchreichen an die Quelle, Docker-Image und Integrationstests mit SeaweedFS
