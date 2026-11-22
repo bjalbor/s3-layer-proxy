@@ -1,0 +1,33 @@
+# Lokale Entwicklungsumgebung: SeaweedFS als Quelle + s3-layer-proxy.
+#   docker compose up --build
+# Quelle direkt:  http://localhost:8333  (quelleadmin / quellesecret)
+# Proxy:          http://localhost:7070  (devaccess / devsecret)
+services:
+  quelle:
+    image: chrislusf/seaweedfs:4.54
+    command: server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json
+    volumes:
+      - ./dev/seaweedfs-s3.json:/etc/seaweedfs/s3.json:ro
+      - quelle-data:/data
+    ports:
+      - "8333:8333"
+
+  proxy:
+    build: .
+    depends_on:
+      - quelle
+    environment:
+      S3LP_ACCESS_KEY: devaccess
+      S3LP_SECRET_KEY: devsecret
+      S3LP_SOURCE_ENDPOINT: http://quelle:8333
+      S3LP_SOURCE_ACCESS_KEY: quelleadmin
+      S3LP_SOURCE_SECRET_KEY: quellesecret
+      S3LP_LOG_LEVEL: info
+    volumes:
+      - layer-data:/data
+    ports:
+      - "7070:7070"
+
+volumes:
+  quelle-data:
+  layer-data:
