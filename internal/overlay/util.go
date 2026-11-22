@@ -1,7 +1,6 @@
 package overlay
 
 import (
-	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/versity/versitygw/s3response"
 )
@@ -29,19 +28,4 @@ func convertObjects(in []types.Object) []s3response.Object {
 		})
 	}
 	return out
-}
-
-// lastEntry liefert den lexikografisch größten Eintrag einer Listing-Seite
-// (Key oder CommonPrefix) – Grundlage für NextMarker in ListObjects v1.
-func lastEntry(objs []s3response.Object, prefixes []types.CommonPrefix) string {
-	last := ""
-	if n := len(objs); n > 0 {
-		last = aws.ToString(objs[n-1].Key)
-	}
-	if n := len(prefixes); n > 0 {
-		if p := aws.ToString(prefixes[n-1].Prefix); p > last {
-			last = p
-		}
-	}
-	return last
 }

@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -257,6 +258,45 @@ func (s *Store) Delete(bucket, key string, tombstone bool) error {
 		_ = os.Remove(s.objectPath(oldFile))
 	}
 	return nil
+}
+
+// KeyEntry ist ein Ergebnis von Scan.
+type KeyEntry struct {
+	Key   string
+	Entry Entry
+}
+
+// Scan liefert bis zu limit Einträge (live und Tombstones) mit Präfix prefix
+// und Key > after, bytewise sortiert (entspricht der S3-Sortierung).
+func (s *Store) Scan(bucket, prefix, after string, limit int) ([]KeyEntry, error) {
+	var out []KeyEntry
+	err := s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketObjects).Bucket([]byte(bucket))
+		if b == nil {
+			return nil
+		}
+		start := prefix
+		if after > start {
+			start = after
+		}
+		c := b.Cursor()
+		for k, v := c.Seek([]byte(start)); k != nil && len(out) < limit; k, v = c.Next() {
+			key := string(k)
+			if !strings.HasPrefix(key, prefix) {
+				break
+			}
+			if key <= after {
+				continue
+			}
+			var e Entry
+			if err := json.Unmarshal(v, &e); err != nil {
+				return fmt.Errorf("layer: eintrag %s/%s defekt: %w", bucket, key, err)
+			}
+			out = append(out, KeyEntry{Key: key, Entry: e})
+		}
+		return nil
+	})
+	return out, err
 }
 
 func getEntry(tx *bolt.Tx, bucket, key string) (Entry, bool, error) {

@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -41,6 +42,9 @@ const (
 	proxySK      = "proxysecret"
 	bucket       = "quelle"        // nur lesend über den Proxy genutzt
 	wbucket      = "ueberlagerung" // für Schreibtests
+	mbucket      = "merge"         // Listing-Merge über den Proxy
+	oraclePrefix = "soll-"
+	oracleBucket = oraclePrefix + mbucket // Referenz: gleiche Operationen direkt an SeaweedFS
 )
 
 var (
@@ -152,17 +156,32 @@ func seed(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("bucket anlegen: %w", err)
 	}
-	if seeded, err = seedBucket(ctx, bucket); err != nil {
+	if seeded, err = seedBucket(ctx, bucket, nil); err != nil {
 		return err
 	}
-	if _, err = srcAdmin.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(wbucket)}); err != nil {
-		return fmt.Errorf("bucket anlegen: %w", err)
+	if wseeded, err = seedBucket(ctx, wbucket, nil); err != nil {
+		return err
 	}
-	wseeded, err = seedBucket(ctx, wbucket)
+	// Merge-Bucket und Soll-Bucket mit identischem Inhalt (siehe list_test.go).
+	mseeded, err := seedBucket(ctx, mbucket, nil)
+	if err != nil {
+		return err
+	}
+	_, err = seedBucket(ctx, oracleBucket, mseeded)
 	return err
 }
 
-func seedBucket(ctx context.Context, bucket string) (map[string][]byte, error) {
+// seedBucket legt bucket an (falls nötig) und befüllt ihn. Mit data == nil
+// werden zufällige Testdaten erzeugt, sonst wird data geschrieben.
+func seedBucket(ctx context.Context, bucket string, data map[string][]byte) (map[string][]byte, error) {
+	if _, err := srcAdmin.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)}); err != nil {
+		if _, err := srcAdmin.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bucket)}); err != nil {
+			return nil, fmt.Errorf("bucket %s anlegen: %w", bucket, err)
+		}
+	}
+	if data != nil {
+		return data, putAll(ctx, bucket, data)
+	}
 	seeded := map[string][]byte{}
 	keys := []string{"root.txt", "z-last.bin", "leer.bin"}
 	for _, dir := range []string{"a", "b", "c/sub"} {
@@ -179,18 +198,21 @@ func seedBucket(ctx context.Context, bucket string) (map[string][]byte, error) {
 		seeded[k] = randBytes(size)
 	}
 	seeded["gross/12mib.bin"] = randBytes(12 << 20)
+	return seeded, putAll(ctx, bucket, seeded)
+}
 
-	for k, data := range seeded {
+func putAll(ctx context.Context, bucket string, objects map[string][]byte) error {
+	for k, data := range objects {
 		in := &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(k), Body: bytes.NewReader(data)}
 		if k == "root.txt" {
 			in.ContentType = aws.String("text/plain")
 			in.Metadata = map[string]string{"herkunft": "quelle"}
 		}
 		if _, err := srcAdmin.PutObject(ctx, in); err != nil {
-			return nil, fmt.Errorf("put %s/%s: %w", bucket, k, err)
+			return fmt.Errorf("put %s/%s: %w", bucket, k, err)
 		}
 	}
-	return seeded, nil
+	return nil
 }
 
 // snapshotSource liefert Key -> SHA-256 aller Objekte aller Buckets der Quelle.
@@ -201,6 +223,11 @@ func snapshotSource(ctx context.Context) (map[string]string, error) {
 		return nil, err
 	}
 	for _, b := range bl.Buckets {
+		// Soll-Buckets verändert der Test selbst direkt an der Quelle; der Proxy
+		// greift nie auf sie zu (Schreibversuche des Proxys erfasst zusätzlich der Guard).
+		if strings.HasPrefix(aws.ToString(b.Name), oraclePrefix) {
+			continue
+		}
 		p := s3.NewListObjectsV2Paginator(srcAdmin, &s3.ListObjectsV2Input{Bucket: b.Name})
 		for p.HasMorePages() {
 			page, err := p.NextPage(ctx)

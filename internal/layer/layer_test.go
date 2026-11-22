@@ -192,6 +192,46 @@ func TestRecover(t *testing.T) {
 	}
 }
 
+func TestScan(t *testing.T) {
+	s := openStore(t, t.TempDir())
+	for _, k := range []string{"a/1", "a/2", "a/3", "ab", "b/1"} {
+		put(t, s, "b", k, k)
+	}
+	_ = s.Delete("b", "a/2", true)
+	keys := func(es []KeyEntry) string {
+		var ks []string
+		for _, e := range es {
+			ks = append(ks, e.Key+":"+string(e.Entry.State))
+		}
+		return strings.Join(ks, ",")
+	}
+	cases := []struct {
+		prefix, after string
+		limit         int
+		want          string
+	}{
+		{"", "", 100, "a/1:live,a/2:tombstone,a/3:live,ab:live,b/1:live"},
+		{"a/", "", 100, "a/1:live,a/2:tombstone,a/3:live"},
+		{"a/", "a/1", 100, "a/2:tombstone,a/3:live"},
+		{"a/", "", 2, "a/1:live,a/2:tombstone"},
+		{"", "a/", 100, "a/1:live,a/2:tombstone,a/3:live,ab:live,b/1:live"},
+		{"", "ab", 100, "b/1:live"},
+		{"c", "", 100, ""},
+	}
+	for _, tc := range cases {
+		got, err := s.Scan("b", tc.prefix, tc.after, tc.limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if keys(got) != tc.want {
+			t.Errorf("Scan(%q,%q,%d) = %s, erwartet %s", tc.prefix, tc.after, tc.limit, keys(got), tc.want)
+		}
+	}
+	if got, _ := s.Scan("anderer", "", "", 10); len(got) != 0 {
+		t.Errorf("unbekannter Bucket sollte leer sein: %v", got)
+	}
+}
+
 // Paralleles Überschreiben und Lesen: Leser bekommen immer einen vollständigen Stand.
 func TestConcurrentOverwriteAndRead(t *testing.T) {
 	s := openStore(t, t.TempDir())
