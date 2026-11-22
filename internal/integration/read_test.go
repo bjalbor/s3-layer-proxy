@@ -247,13 +247,3 @@ func TestListObjectsV1MatchesSource(t *testing.T) {
 		})
 	}
 }
-
-// Meilenstein 1: Schreibzugriffe sind noch nicht implementiert und dürfen die
-// Quelle keinesfalls erreichen (zusätzlich in TestMain geprüft).
-func TestWriteNotYetImplemented(t *testing.T) {
-	_, err := proxyClient().PutObject(context.Background(), &s3.PutObjectInput{
-		Bucket: aws.String(bucket), Key: aws.String("a/datei-00.bin"), Body: bytes.NewReader([]byte("x"))})
-	requireCode(t, err, "NotImplemented")
-	_, err = proxyClient().DeleteObject(context.Background(), &s3.DeleteObjectInput{Bucket: aws.String(bucket), Key: aws.String("root.txt")})
-	requireCode(t, err, "NotImplemented")
-}

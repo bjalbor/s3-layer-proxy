@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Projektstatus
 
-Umsetzung nach `PLAN.md` (Meilensteine). Stand: Meilenstein 1 (Gerüst, nur lesendes Durchreichen an die Quelle) fertig; Schreibzugriffe liefern noch `NotImplemented`.
+Umsetzung nach `PLAN.md` (Meilensteine). Stand: Meilenstein 2 (lokaler Layer: PUT/GET/HEAD/DELETE/DeleteObjects mit Tombstones) fertig. Noch offen: Listing-Merge (Listings zeigen bisher nur die Quelle), CopyObject, Multipart.
 
 ## Befehle
 
@@ -31,9 +31,11 @@ docker run --rm -u $(id -u):$(id -g) --group-add $(stat -c %g /var/run/docker.so
 - `cmd/s3-layer-proxy` – `main`, lädt Config, startet `internal/server`
 - `internal/server` – verdrahtet Guard → `source` → `overlay` → `embedgw`; von `main` **und** Integrationstests genutzt
 - `internal/source` – `Reader`-Interface (nur lesende Methoden), SDK-Fehler → `s3err`; `Guard` (RoundTripper) lässt nur GET/HEAD durch und zählt
-- `internal/overlay` – das `backend.Backend`; `bucketCache` puffert Bucket-Existenz (versitygw ruft `GetBucketAcl` bei jedem Request)
+- `internal/overlay` – das `backend.Backend`: `read.go` (Auflösung Layer live → Layer, Tombstone → `NoSuchKey`, kein Eintrag → Quelle), `write.go` (PUT/DELETE, bedingte Requests), `checksum.go`; `bucketCache` puffert Bucket-Existenz (versitygw ruft `GetBucketAcl` bei jedem Request, auch vor Schreibzugriffen – Bucket-Existenz ist damit vorab geprüft)
+- `internal/layer` – lokaler Layer ohne S3-Typen: `Stage` (Body → `tmp/`, MD5/Größe) + `Commit` (rename nach `objects/<id[:2]>/<id>`, bbolt-Eintrag, optionaler `check` für bedingte PUTs atomar in der Schreibtransaktion; ersetzte Datei wird erst nach Commit gelöscht). `OpenObject` versucht erneut, falls die Datei zwischen Lookup und Öffnen ersetzt wurde. `recover` beim Öffnen leert `tmp/` und löscht nicht referenzierte Objektdateien
+- Checksummen: ohne Trailer prüft/berechnet `utils.NewHashReader` (Default CRC64NVME); bei aws-chunked mit Trailer hat der Body den Typ `middlewares.ChecksumReader` und versitygw prüft selbst – Wert nach dem Lesen über `Checksum()` holen
 - `internal/config` – `S3LP_*`-Umgebungsvariablen (`Load(getenv)` für Tests)
-- `internal/integration` – Build-Tag `integration`; `TestMain` startet SeaweedFS (testcontainers), befüllt die Quelle direkt, startet den Proxy einmal pro Prozess und prüft am Ende, dass die Quelle unverändert ist (SHA-256 aller Objekte) und `Guard.Blocked() == 0`
+- `internal/integration` – Build-Tag `integration`; `TestMain` startet SeaweedFS (testcontainers), befüllt die Quelle direkt (Bucket `quelle` nur für Lesetests, `ueberlagerung` für Schreibtests), startet den Proxy einmal pro Prozess und prüft am Ende, dass die Quelle unverändert ist (SHA-256 aller Objekte) und `Guard.Blocked() == 0`
 - `dev/seaweedfs-s3.json` – Zugangsdaten der SeaweedFS-Quelle (Tests und Compose)
 
 Hinweise: versitygw übergibt nicht gesetzte Parameter teils als Zeiger auf `""` → vor dem Weiterreichen an die Quelle mit `nonEmpty` filtern. Inputs nie 1:1 an die Quelle geben, sondern neu aufbauen (sonst landen z. B. `ExpectedBucketOwner` oder Response-Overrides bei der Quelle). `EncodingType` nicht an die Quelle weitergeben – der versitygw-Controller kodiert die Keys selbst.

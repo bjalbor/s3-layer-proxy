@@ -9,6 +9,7 @@ import (
 	"github.com/versity/versitygw/embedgw"
 
 	"s3-layer-proxy/internal/config"
+	"s3-layer-proxy/internal/layer"
 	"s3-layer-proxy/internal/overlay"
 	"s3-layer-proxy/internal/source"
 )
@@ -24,11 +25,16 @@ type Server struct {
 	Backend *overlay.Backend
 }
 
-// New baut alle Komponenten auf, startet aber noch nichts.
-func New(cfg config.Config) *Server {
+// New baut alle Komponenten auf und öffnet den lokalen Layer, startet aber
+// noch keinen Listener. Der Layer wird beim Beenden von Run geschlossen.
+func New(cfg config.Config) (*Server, error) {
+	store, err := layer.Open(cfg.DataDir)
+	if err != nil {
+		return nil, err
+	}
 	guard := source.NewGuard(nil)
 	src := source.New(cfg.Source, guard)
-	return &Server{cfg: cfg, Guard: guard, Backend: overlay.New(src, cfg.BucketCacheTTL)}
+	return &Server{cfg: cfg, Guard: guard, Backend: overlay.New(src, store, cfg.BucketCacheTTL)}, nil
 }
 
 // Run startet das Gateway und blockiert, bis ctx beendet wird.

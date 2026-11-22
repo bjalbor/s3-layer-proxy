@@ -1,13 +1,10 @@
 // Package overlay implementiert das versitygw-Backend des S3 Layer Proxy:
 // Lesezugriffe werden aus dem lokalen Layer oder – falls dort nichts liegt –
 // aus der Quelle bedient; Schreibzugriffe landen ausschließlich im Layer.
-//
-// Meilenstein 1: nur lesendes Durchreichen an die Quelle.
 package overlay
 
 import (
 	"context"
-	"errors"
 	"sort"
 	"time"
 
@@ -17,6 +14,7 @@ import (
 	"github.com/versity/versitygw/s3err"
 	"github.com/versity/versitygw/s3response"
 
+	"s3-layer-proxy/internal/layer"
 	"s3-layer-proxy/internal/source"
 )
 
@@ -25,18 +23,27 @@ import (
 type Backend struct {
 	backend.BackendUnsupported
 	src     source.Reader
+	store   *layer.Store
 	buckets *bucketCache
+	now     func() time.Time
 }
 
 var _ backend.Backend = (*Backend)(nil)
 
-// New erzeugt das Overlay-Backend.
-func New(src source.Reader, bucketCacheTTL time.Duration) *Backend {
-	return &Backend{src: src, buckets: newBucketCache(src, bucketCacheTTL)}
+// New erzeugt das Overlay-Backend. Shutdown schließt store.
+func New(src source.Reader, store *layer.Store, bucketCacheTTL time.Duration) *Backend {
+	return &Backend{
+		src:     src,
+		store:   store,
+		buckets: newBucketCache(src, bucketCacheTTL),
+		now:     func() time.Time { return time.Now().UTC().Truncate(time.Second) },
+	}
 }
 
 func (b *Backend) String() string { return "s3-layer-proxy" }
-func (b *Backend) Shutdown()      {}
+
+// Shutdown wird von versitygw beim Beenden aufgerufen.
+func (b *Backend) Shutdown() { _ = b.store.Close() }
 
 // --- Buckets (1:1 aus der Quelle) ---
 
@@ -61,8 +68,10 @@ func (b *Backend) HeadBucket(ctx context.Context, in *s3.HeadBucketInput) (*s3.H
 	return &s3.HeadBucketOutput{}, nil
 }
 
-// GetBucketAcl wird von versitygw bei jedem Request aufgerufen. Eine leere ACL
-// bedeutet: Owner ist der Root-Account.
+// GetBucketAcl wird von versitygw bei jedem Request auf einen Bucket aufgerufen
+// (auch vor Schreibzugriffen); damit ist die Bucket-Existenz in der Quelle für
+// alle Objektoperationen bereits geprüft. Eine leere ACL bedeutet: Owner ist
+// der Root-Account.
 func (b *Backend) GetBucketAcl(ctx context.Context, in *s3.GetBucketAclInput) ([]byte, error) {
 	return nil, b.buckets.check(ctx, aws.ToString(in.Bucket))
 }
@@ -87,48 +96,7 @@ func (b *Backend) GetBucketCors(context.Context, string) ([]byte, error) {
 	return nil, s3err.GetAPIError(s3err.ErrNoSuchCORSConfiguration)
 }
 
-// --- Objekte lesen ---
-
-func (b *Backend) HeadObject(ctx context.Context, in *s3.HeadObjectInput) (*s3.HeadObjectOutput, error) {
-	return b.src.HeadObject(ctx, &s3.HeadObjectInput{
-		Bucket:            in.Bucket,
-		Key:               in.Key,
-		Range:             nonEmpty(in.Range),
-		PartNumber:        in.PartNumber,
-		IfMatch:           nonEmpty(in.IfMatch),
-		IfNoneMatch:       nonEmpty(in.IfNoneMatch),
-		IfModifiedSince:   in.IfModifiedSince,
-		IfUnmodifiedSince: in.IfUnmodifiedSince,
-	})
-}
-
-func (b *Backend) GetObject(ctx context.Context, in *s3.GetObjectInput) (*s3.GetObjectOutput, error) {
-	out, err := b.src.GetObject(ctx, &s3.GetObjectInput{
-		Bucket:            in.Bucket,
-		Key:               in.Key,
-		Range:             nonEmpty(in.Range),
-		PartNumber:        in.PartNumber,
-		IfMatch:           nonEmpty(in.IfMatch),
-		IfNoneMatch:       nonEmpty(in.IfNoneMatch),
-		IfModifiedSince:   in.IfModifiedSince,
-		IfUnmodifiedSince: in.IfUnmodifiedSince,
-	})
-	if errors.Is(err, s3err.GetAPIError(s3err.ErrNotModified)) {
-		// Ein 304 wiederholt die beschreibenden Header des Objekts; versitygw
-		// setzt sie nur, wenn neben dem Fehler ein Output geliefert wird.
-		head, herr := b.src.HeadObject(ctx, &s3.HeadObjectInput{Bucket: in.Bucket, Key: in.Key})
-		if herr != nil {
-			return nil, err
-		}
-		return &s3.GetObjectOutput{
-			ETag: head.ETag, LastModified: head.LastModified, Metadata: head.Metadata,
-			CacheControl: head.CacheControl, ExpiresString: head.ExpiresString, StorageClass: head.StorageClass,
-		}, err
-	}
-	return out, err
-}
-
-// --- Listing (Meilenstein 1: Durchreichen; der Merge mit dem Layer folgt) ---
+// --- Listing (Meilenstein 3: Merge mit dem Layer; bisher nur Quelle) ---
 
 func (b *Backend) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input) (s3response.ListObjectsV2Result, error) {
 	out, err := b.src.ListObjectsV2(ctx, &s3.ListObjectsV2Input{

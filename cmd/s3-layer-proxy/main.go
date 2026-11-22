@@ -21,8 +21,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	log.Printf("s3-layer-proxy lauscht auf %s, Quelle %s", cfg.Listen, cfg.Source.Endpoint)
-	if err := server.New(cfg).Run(ctx); err != nil {
+	srv, err := server.New(cfg)
+	if err != nil {
+		log.Fatal(err)
+	}
+	log.Printf("s3-layer-proxy lauscht auf %s, Quelle %s, Layer %s", cfg.Listen, cfg.Source.Endpoint, cfg.DataDir)
+	if err := srv.Run(ctx); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -39,15 +39,17 @@ const (
 	srcSK        = "quellesecret"
 	proxyAK      = "proxyaccess"
 	proxySK      = "proxysecret"
-	bucket       = "quelle"
+	bucket       = "quelle"        // nur lesend über den Proxy genutzt
+	wbucket      = "ueberlagerung" // für Schreibtests
 )
 
 var (
 	sourceEndpoint string
 	proxyEndpoint  string
 	proxy          *server.Server
-	srcAdmin       *s3.Client // direkter Zugriff auf die Quelle (nur Befüllen/Prüfen)
-	seeded         map[string][]byte
+	srcAdmin       *s3.Client        // direkter Zugriff auf die Quelle (nur Befüllen/Prüfen)
+	seeded         map[string][]byte // Inhalt von "quelle"
+	wseeded        map[string][]byte // Inhalt von "ueberlagerung"
 )
 
 func newClient(endpoint, ak, sk string) *s3.Client {
@@ -136,8 +138,9 @@ func run(m *testing.M) int {
 	return code
 }
 
-// seed legt den Bucket an und befüllt ihn direkt (nicht über den Proxy) mit
-// zufälligen Testdaten in einer festen Key-Struktur.
+// seed legt die Buckets an und befüllt sie direkt (nicht über den Proxy) mit
+// zufälligen Testdaten in einer festen Key-Struktur. "quelle" wird über den
+// Proxy nur gelesen, "ueberlagerung" für die Schreibtests genutzt.
 func seed(ctx context.Context) error {
 	var err error
 	for i := 0; i < 30; i++ { // SeaweedFS braucht nach dem Port-Öffnen noch etwas
@@ -149,8 +152,18 @@ func seed(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("bucket anlegen: %w", err)
 	}
+	if seeded, err = seedBucket(ctx, bucket); err != nil {
+		return err
+	}
+	if _, err = srcAdmin.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(wbucket)}); err != nil {
+		return fmt.Errorf("bucket anlegen: %w", err)
+	}
+	wseeded, err = seedBucket(ctx, wbucket)
+	return err
+}
 
-	seeded = map[string][]byte{}
+func seedBucket(ctx context.Context, bucket string) (map[string][]byte, error) {
+	seeded := map[string][]byte{}
 	keys := []string{"root.txt", "z-last.bin", "leer.bin"}
 	for _, dir := range []string{"a", "b", "c/sub"} {
 		for i := 0; i < 5; i++ {
@@ -174,10 +187,10 @@ func seed(ctx context.Context) error {
 			in.Metadata = map[string]string{"herkunft": "quelle"}
 		}
 		if _, err := srcAdmin.PutObject(ctx, in); err != nil {
-			return fmt.Errorf("put %s: %w", k, err)
+			return nil, fmt.Errorf("put %s/%s: %w", bucket, k, err)
 		}
 	}
-	return nil
+	return seeded, nil
 }
 
 // snapshotSource liefert Key -> SHA-256 aller Objekte aller Buckets der Quelle.
@@ -267,7 +280,10 @@ func startProxy() (func(), error) {
 		return nil, err
 	}
 	proxyEndpoint = fmt.Sprintf("http://127.0.0.1:%d", port)
-	proxy = server.New(cfg)
+	proxy, err = server.New(cfg)
+	if err != nil {
+		return nil, err
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
