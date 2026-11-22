@@ -118,6 +118,9 @@ func (b *Backend) deleteObject(ctx context.Context, bucket, key string, ifMatch 
 	if err != nil {
 		return err
 	}
+	if local && e.State == layer.Tombstone && nonEmpty(ifMatch) == nil {
+		return nil // bereits gelöscht, keine Anfrage an die Quelle nötig
+	}
 	srcETag, srcExists, err := b.sourceETag(ctx, bucket, key)
 	if err != nil {
 		return err // im Zweifel nichts ändern

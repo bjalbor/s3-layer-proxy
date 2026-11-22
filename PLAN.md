@@ -1,5 +1,7 @@
 # Umsetzungsplan: Overlay-Backend
 
+> **Status (2026-11-22):** Meilensteine 0–5 umgesetzt. Abweichungen/Ergänzungen gegenüber dem Plan: `GetObjectTagging` (leere Liste, für die aws cli), `S3LP_BUCKET_CACHE_TTL` und `S3LP_ACCESS_LOG`, GET/HEAD mit `partNumber`. Bewusst nicht umgesetzt: Object-Tags und Presigned URLs (für Nextcloud nicht notwendig, siehe `CLAUDE.md`).
+
 Stand: 2026-11-22 · Grundlage: `DESCRIPTION.md`, `CLAUDE.md`
 
 ## Architektur

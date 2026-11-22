@@ -133,11 +133,11 @@ func run(m *testing.M) int {
 	} else {
 		log.Printf("Quelle unverändert (%d Objekte geprüft)", len(after))
 	}
-	if n := proxy.Guard.Blocked(); n != 0 {
-		log.Printf("FEHLER: %d schreibende Requests an die Quelle wurden blockiert", n)
+	if blockedSum != 0 {
+		log.Printf("FEHLER: %d schreibende Requests an die Quelle wurden blockiert", blockedSum)
 		code = 1
 	} else {
-		log.Printf("Guard: %d lesende, 0 schreibende Requests an die Quelle", proxy.Guard.Allowed())
+		log.Printf("Guard: %d lesende, 0 schreibende Requests an die Quelle", allowedSum)
 	}
 	return code
 }
@@ -283,6 +283,16 @@ func freePort() (int, error) {
 	return l.Addr().(*net.TCPAddr).Port, nil
 }
 
+// Laufender Proxy im Testprozess; restartProxy startet ihn mit gleichem Port
+// und Datenverzeichnis neu (embedgw erlaubt nur eine Instanz gleichzeitig).
+var (
+	proxyCfg    config.Config
+	proxyCancel context.CancelFunc
+	proxyDone   chan error
+	blockedSum  int64 // blockierte Requests früherer Instanzen
+	allowedSum  int64
+)
+
 func startProxy() (func(), error) {
 	port, err := freePort()
 	if err != nil {
@@ -292,7 +302,7 @@ func startProxy() (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	cfg, err := config.Load(func(k string) string {
+	proxyCfg, err = config.Load(func(k string) string {
 		return map[string]string{
 			"S3LP_LISTEN":            fmt.Sprintf("127.0.0.1:%d", port),
 			"S3LP_ACCESS_KEY":        proxyAK,
@@ -307,36 +317,56 @@ func startProxy() (func(), error) {
 		return nil, err
 	}
 	proxyEndpoint = fmt.Sprintf("http://127.0.0.1:%d", port)
-	proxy, err = server.New(cfg)
-	if err != nil {
+	if err := runProxy(); err != nil {
 		return nil, err
 	}
+	return func() {
+		stopProxy()
+		_ = os.RemoveAll(dataDir)
+	}, nil
+}
 
+func runProxy() error {
+	var err error
+	proxy, err = server.New(proxyCfg)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- proxy.Run(ctx) }()
+	proxyCancel, proxyDone = cancel, done
 
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case err := <-done:
 			cancel()
-			return nil, fmt.Errorf("proxy beendet: %w", err)
+			return fmt.Errorf("proxy beendet: %w", err)
 		default:
 		}
 		resp, err := http.Get(proxyEndpoint + server.HealthPath)
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
-				return func() {
-					cancel()
-					<-done
-					_ = os.RemoveAll(dataDir)
-				}, nil
+				return nil
 			}
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	cancel()
-	return nil, fmt.Errorf("proxy nicht rechtzeitig bereit")
+	return fmt.Errorf("proxy nicht rechtzeitig bereit")
+}
+
+func stopProxy() {
+	proxyCancel()
+	<-proxyDone
+	blockedSum += proxy.Guard.Blocked()
+	allowedSum += proxy.Guard.Allowed()
+}
+
+// restartProxy beendet den Proxy und startet ihn mit demselben Datenverzeichnis neu.
+func restartProxy() error {
+	stopProxy()
+	return runProxy()
 }

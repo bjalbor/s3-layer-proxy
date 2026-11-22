@@ -27,6 +27,7 @@ type Config struct {
 	Region    string
 	DataDir   string
 	LogLevel  string
+	AccessLog string // leer = aus, "stdout"/"stderr" oder Dateipfad
 
 	MultipartMaxAge time.Duration
 	BucketCacheTTL  time.Duration
@@ -80,6 +81,7 @@ func Load(getenv func(string) string) (Config, error) {
 		Region:          str("S3LP_REGION", "us-east-1"),
 		DataDir:         str("S3LP_DATA_DIR", "/data"),
 		LogLevel:        str("S3LP_LOG_LEVEL", "info"),
+		AccessLog:       str("S3LP_ACCESS_LOG", ""),
 		MultipartMaxAge: duration("S3LP_MULTIPART_MAX_AGE", 7*24*time.Hour),
 		BucketCacheTTL:  duration("S3LP_BUCKET_CACHE_TTL", 30*time.Second),
 		Source: Source{

@@ -106,6 +106,19 @@ func (s *Store) objectPath(file string) string {
 	return filepath.Join(s.dir, "objects", file[:2], file)
 }
 
+// syncDir schreibt Verzeichniseinträge (z. B. nach rename) auf die Platte.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return fmt.Errorf("layer: verzeichnis öffnen: %w", err)
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil {
+		return fmt.Errorf("layer: verzeichnis sichern: %w", err)
+	}
+	return nil
+}
+
 func newID() string {
 	b := make([]byte, 16)
 	_, _ = rand.Read(b)
@@ -216,6 +229,12 @@ func (s *Store) Commit(bucket, key string, st *Staged, e Entry, check func(old *
 		}
 		if err := os.Rename(st.path, dst); err != nil {
 			return fmt.Errorf("layer: objekt veröffentlichen: %w", err)
+		}
+		// Verzeichnis sichern, damit der Index nie auf eine nach einem
+		// Absturz fehlende Datei zeigt.
+		if err := syncDir(filepath.Dir(dst)); err != nil {
+			_ = os.Rename(dst, st.path)
+			return err
 		}
 		if err := putEntry(tx, bucket, key, e); err != nil {
 			_ = os.Rename(dst, st.path)

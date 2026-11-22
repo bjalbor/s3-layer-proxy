@@ -32,7 +32,7 @@ func New(cfg config.Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	guard := source.NewGuard(nil)
+	guard := source.NewGuard(source.NewTransport())
 	src := source.New(cfg.Source, guard)
 	return &Server{cfg: cfg, Guard: guard, Backend: overlay.New(src, store, overlay.Options{
 		BucketCacheTTL:  cfg.BucketCacheTTL,
@@ -58,6 +58,7 @@ func (s *Server) Run(ctx context.Context) error {
 		DisableACLs:       true,
 		HealthPath:        HealthPath,
 		LogLevel:          level,
+		AccessLog:         s.cfg.AccessLog,
 		Quiet:             s.cfg.LogLevel != "debug",
 	})
 }

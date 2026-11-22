@@ -23,6 +23,7 @@ services:
       S3LP_SOURCE_ACCESS_KEY: quelleadmin
       S3LP_SOURCE_SECRET_KEY: quellesecret
       S3LP_LOG_LEVEL: info
+      S3LP_ACCESS_LOG: stdout
     volumes:
       - layer-data:/data
     ports:

@@ -7,7 +7,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
@@ -36,6 +38,19 @@ type Reader interface {
 
 type client struct {
 	s3 *s3.Client
+}
+
+// NewTransport liefert den HTTP-Transport zur Quelle. Er begrenzt Verbindungs-
+// aufbau, TLS-Handshake und das Warten auf Antwort-Header, damit eine hängende
+// Quelle keine Requests endlos blockiert. Für den Body gibt es bewusst kein
+// Limit (große Objekte werden gestreamt).
+func NewTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	t.TLSHandshakeTimeout = 10 * time.Second
+	t.ResponseHeaderTimeout = 2 * time.Minute
+	t.MaxIdleConnsPerHost = 64
+	return t
 }
 
 // New erzeugt einen Reader. Alle HTTP-Requests laufen über guard.

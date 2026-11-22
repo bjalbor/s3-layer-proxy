@@ -89,6 +89,10 @@ func (s *Store) CommitPart(id string, nr int32, st *Staged, p Part) (Part, error
 		if err := os.Rename(st.path, dst); err != nil {
 			return fmt.Errorf("layer: part ablegen: %w", err)
 		}
+		if err := syncDir(filepath.Dir(dst)); err != nil {
+			_ = os.Rename(dst, st.path)
+			return err
+		}
 		if old, ok := u.Parts[nr]; ok {
 			oldFile = old.File
 		}
