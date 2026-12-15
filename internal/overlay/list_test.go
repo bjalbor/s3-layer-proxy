@@ -16,11 +16,11 @@ import (
 
 	"github.com/versity/versitygw/s3response"
 
-	"s3-layer-proxy/internal/layer"
+	"github.com/bjalbor/s3-layer-proxy/internal/layer"
 )
 
-// listSource simuliert ListObjectsV2 einer S3-Quelle (Prefix, Delimiter,
-// StartAfter, MaxKeys, ContinuationToken) über eine Key-Menge.
+// listSource simulates ListObjectsV2 of an S3 source (prefix, delimiter,
+// StartAfter, MaxKeys, ContinuationToken) over a set of keys.
 type listSource struct {
 	fakeSource
 	keys  []string
@@ -76,7 +76,7 @@ func (f *listSource) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input)
 	return out, nil
 }
 
-// listEntry ist ein Name im Listing; Prefixe enden mit "|P", lokale Objekte mit "|L".
+// listEntry is a name in the listing; prefixes end with "|P", local objects with "|L".
 func referenceListing(visible map[string]string, prefix, delim string) []string {
 	var keys []string
 	for k := range visible {
@@ -117,16 +117,16 @@ func newTestBackend(t *testing.T, src *listSource) (*Backend, *layer.Store) {
 
 func localPut(t *testing.T, s *layer.Store, key string) {
 	t.Helper()
-	st, err := s.Stage(strings.NewReader("lokal"))
+	st, err := s.Stage(strings.NewReader("local"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Commit("b", key, st, layer.Entry{ETag: `"lokal"`}, nil); err != nil {
+	if _, err := s.Commit("b", key, st, layer.Entry{ETag: `"local"`}, nil); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// pageAllV2 holt alle Seiten über ContinuationToken und prüft Seitengrößen.
+// pageAllV2 fetches all pages via ContinuationToken and checks page sizes.
 func pageAllV2(t *testing.T, b *Backend, prefix, delim string, maxKeys int32) []string {
 	t.Helper()
 	var out []string
@@ -140,10 +140,10 @@ func pageAllV2(t *testing.T, b *Backend, prefix, delim string, maxKeys int32) []
 		}
 		n := len(res.Contents) + len(res.CommonPrefixes)
 		if int32(n) > maxKeys || aws.ToInt32(res.KeyCount) != int32(n) {
-			t.Fatalf("Seite mit %d Einträgen (KeyCount %d) bei MaxKeys %d", n, aws.ToInt32(res.KeyCount), maxKeys)
+			t.Fatalf("page with %d entries (KeyCount %d) at MaxKeys %d", n, aws.ToInt32(res.KeyCount), maxKeys)
 		}
 		if aws.ToBool(res.IsTruncated) && n == 0 {
-			t.Fatal("leere Seite mit IsTruncated")
+			t.Fatal("empty page with IsTruncated")
 		}
 		out = append(out, flatten(res.Contents, res.CommonPrefixes)...)
 		if !aws.ToBool(res.IsTruncated) {
@@ -151,7 +151,7 @@ func pageAllV2(t *testing.T, b *Backend, prefix, delim string, maxKeys int32) []
 		}
 		token = res.NextContinuationToken
 		if page > 10000 {
-			t.Fatal("Pagination endet nicht")
+			t.Fatal("pagination does not end")
 		}
 	}
 }
@@ -173,17 +173,17 @@ func pageAllV1(t *testing.T, b *Backend, prefix, delim string, maxKeys int32) []
 		}
 		marker = aws.ToString(res.NextMarker)
 		if page > 10000 {
-			t.Fatal("Pagination endet nicht")
+			t.Fatal("pagination does not end")
 		}
 	}
 }
 
-// flatten bringt Objekte und Prefixe einer Seite in die gemeinsame Sortierung.
+// flatten brings the objects and prefixes of a page into the common order.
 func flatten(objs []s3response.Object, prefixes []types.CommonPrefix) []string {
 	var out []string
 	for _, o := range objs {
 		origin := "S"
-		if aws.ToString(o.ETag) == `"lokal"` {
+		if aws.ToString(o.ETag) == `"local"` {
 			origin = "L"
 		}
 		out = append(out, aws.ToString(o.Key)+"|"+origin)
@@ -198,37 +198,37 @@ func flatten(objs []s3response.Object, prefixes []types.CommonPrefix) []string {
 func TestListMergeBasics(t *testing.T) {
 	src := newListSource([]string{"a/1", "a/2", "b/1", "b/2", "c", "d/x/1"})
 	b, store := newTestBackend(t, src)
-	localPut(t, store, "a/2")          // überschreibt Quellobjekt
-	localPut(t, store, "a/3")          // neu
-	localPut(t, store, "e/1")          // neue Gruppe nur lokal
-	_ = store.Delete("b", "b/1", true) // Tombstones verdecken die ganze Gruppe b/
+	localPut(t, store, "a/2")          // overwrites a source object
+	localPut(t, store, "a/3")          // new
+	localPut(t, store, "e/1")          // new group, local only
+	_ = store.Delete("b", "b/1", true) // tombstones hide the whole group b/
 	_ = store.Delete("b", "b/2", true)
 	_ = store.Delete("b", "c", true)
 
 	got := pageAllV2(t, b, "", "", 1000)
 	want := []string{"a/1|S", "a/2|L", "a/3|L", "d/x/1|S", "e/1|L"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("ohne Delimiter:\n got %v\nwant %v", got, want)
+		t.Fatalf("without delimiter:\n got %v\nwant %v", got, want)
 	}
 	got = pageAllV2(t, b, "", "/", 1000)
 	want = []string{"a/|P", "d/|P", "e/|P"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("mit Delimiter:\n got %v\nwant %v", got, want)
+		t.Fatalf("with delimiter:\n got %v\nwant %v", got, want)
 	}
-	// Gruppe b/ teilweise verdeckt -> weiter sichtbar
+	// group b/ partially hidden -> still visible
 	_ = store.Delete("b", "b/2", false)
 	got = pageAllV2(t, b, "", "/", 1000)
 	want = []string{"a/|P", "b/|P", "d/|P", "e/|P"}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("teilweise verdeckte Gruppe:\n got %v\nwant %v", got, want)
+		t.Fatalf("partially hidden group:\n got %v\nwant %v", got, want)
 	}
 }
 
 func TestListInvalidToken(t *testing.T) {
 	b, _ := newTestBackend(t, newListSource(nil))
-	_, err := b.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{Bucket: aws.String("b"), ContinuationToken: aws.String("kaputt!")})
+	_, err := b.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{Bucket: aws.String("b"), ContinuationToken: aws.String("broken!")})
 	if err == nil {
-		t.Fatal("Fehler bei ungültigem Token erwartet")
+		t.Fatal("expected an error for an invalid token")
 	}
 }
 
@@ -240,7 +240,7 @@ func TestListMaxKeysZero(t *testing.T) {
 	}
 }
 
-// Zufällige Szenarien gegen eine Referenzimplementierung.
+// Random scenarios against a reference implementation.
 func TestListMergeRandomized(t *testing.T) {
 	rng := rand.New(rand.NewSource(42))
 	alphabet := []byte("ab/c.")
@@ -265,7 +265,7 @@ func TestListMergeRandomized(t *testing.T) {
 		src := newListSource(srcKeys)
 		b, store := newTestBackend(t, src)
 
-		// Sichtbarer Zustand: Key -> "S" (Quelle) oder "L" (Layer)
+		// visible state: key -> "S" (source) or "L" (layer)
 		visible := map[string]string{}
 		for k := range srcSet {
 			visible[k] = "S"
@@ -277,7 +277,7 @@ func TestListMergeRandomized(t *testing.T) {
 				localPut(t, store, k)
 				visible[k] = "L"
 			case 2:
-				// verhält sich wie DeleteObject: Tombstone, wenn in der Quelle
+				// behaves like DeleteObject: tombstone if in the source
 				if err := store.Delete("b", k, srcSet[k]); err != nil {
 					t.Fatal(err)
 				}

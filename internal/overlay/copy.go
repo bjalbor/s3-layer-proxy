@@ -14,12 +14,12 @@ import (
 	"github.com/versity/versitygw/s3err"
 	"github.com/versity/versitygw/s3response"
 
-	"s3-layer-proxy/internal/layer"
+	"github.com/bjalbor/s3-layer-proxy/internal/layer"
 )
 
-// openCopySource öffnet die Kopierquelle wie einen Lesezugriff (Layer → Quelle).
-// Eine nicht erfüllte Bedingung liefert immer PreconditionFailed (auch bei
-// If-None-Match/If-Modified-Since, anders als bei GET).
+// openCopySource opens the copy source like a read (layer → source).
+// An unmet condition always yields PreconditionFailed (also for
+// If-None-Match/If-Modified-Since, unlike GET).
 func (b *Backend) openCopySource(ctx context.Context, copySource string, in *s3.GetObjectInput) (string, string, *s3.GetObjectOutput, error) {
 	srcBucket, srcKey, versionID, err := backend.ParseCopySource(copySource)
 	if err != nil {
@@ -45,8 +45,8 @@ func (b *Backend) openCopySource(ctx context.Context, copySource string, in *s3.
 	return srcBucket, srcKey, out, nil
 }
 
-// CopyObject kopiert immer in den Layer; die Kopierquelle wird wie beim
-// Lesen aufgelöst. Es wird nie innerhalb der Quelle kopiert.
+// CopyObject always copies into the layer; the copy source is resolved like
+// a read. Nothing is ever copied inside the source.
 func (b *Backend) CopyObject(ctx context.Context, in s3response.CopyObjectInput) (s3response.CopyObjectOutput, error) {
 	dstBucket, dstKey := aws.ToString(in.Bucket), aws.ToString(in.Key)
 	replace := in.MetadataDirective == types.MetadataDirectiveReplace

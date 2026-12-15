@@ -3,7 +3,7 @@
     {
       "name": "admin",
       "credentials": [
-        { "accessKey": "quelleadmin", "secretKey": "quellesecret" }
+        { "accessKey": "sourceadmin", "secretKey": "sourcesecret" }
       ],
       "actions": ["Admin", "Read", "List", "Tagging", "Write"]
     }

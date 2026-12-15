@@ -1,5 +1,5 @@
-// Package server verdrahtet Konfiguration, Quelle, Overlay-Backend und das
-// eingebettete versitygw-Gateway. Wird von main und den Integrationstests genutzt.
+// Package server wires up configuration, source, overlay backend and the
+// embedded versitygw gateway. Used by main and by the integration tests.
 package server
 
 import (
@@ -8,25 +8,25 @@ import (
 	"github.com/versity/versitygw/debuglogger"
 	"github.com/versity/versitygw/embedgw"
 
-	"s3-layer-proxy/internal/config"
-	"s3-layer-proxy/internal/layer"
-	"s3-layer-proxy/internal/overlay"
-	"s3-layer-proxy/internal/source"
+	"github.com/bjalbor/s3-layer-proxy/internal/config"
+	"github.com/bjalbor/s3-layer-proxy/internal/layer"
+	"github.com/bjalbor/s3-layer-proxy/internal/overlay"
+	"github.com/bjalbor/s3-layer-proxy/internal/source"
 )
 
-// HealthPath ist ohne Authentifizierung erreichbar. Bucket-Namen dürfen nicht
-// mit "_" beginnen, daher kollidiert der Pfad mit keinem Bucket.
+// HealthPath is reachable without authentication. Bucket names must not
+// start with "_", so the path cannot collide with a bucket.
 const HealthPath = "/_health"
 
-// Server bündelt die Komponenten eines laufenden Proxys.
+// Server bundles the components of a running proxy.
 type Server struct {
 	cfg     config.Config
 	Guard   *source.Guard
 	Backend *overlay.Backend
 }
 
-// New baut alle Komponenten auf und öffnet den lokalen Layer, startet aber
-// noch keinen Listener. Der Layer wird beim Beenden von Run geschlossen.
+// New builds all components and opens the local layer, but does not start a
+// listener yet. The layer is closed when Run returns.
 func New(cfg config.Config) (*Server, error) {
 	store, err := layer.Open(cfg.DataDir)
 	if err != nil {
@@ -40,8 +40,8 @@ func New(cfg config.Config) (*Server, error) {
 	})}, nil
 }
 
-// Run startet das Gateway und blockiert, bis ctx beendet wird.
-// embedgw erlaubt nur eine Instanz pro Prozess.
+// Run starts the gateway and blocks until ctx is done.
+// embedgw allows only one instance per process.
 func (s *Server) Run(ctx context.Context) error {
 	level := debuglogger.LevelSilent
 	if s.cfg.LogLevel == "debug" {

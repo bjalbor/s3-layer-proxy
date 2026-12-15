@@ -2,23 +2,34 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Projektstatus
+## Project status
 
-Umsetzung nach `PLAN.md` (Meilensteine). Stand: alle Meilensteine aus `PLAN.md` umgesetzt (zuletzt Meilenstein 5: Härtung, README). Betriebs- und Nutzerdoku: `README.md`.
+Feature-complete for v1 (all planned milestones implemented). User and operations documentation: `README.md`. Public repository `github.com/bjalbor/s3-layer-proxy`.
 
-## Befehle
+## Project rules
+
+These override the global rules where they differ:
+
+- **Branches:** `main` (releases) and `develop`; this project uses `main` instead of `master` – the global rules about `master` apply to `main` here. Only `main`, `develop` and agreed tags are pushed.
+- **Language:** code comments, log/error messages, README, CHANGELOG and commit messages are in **English**. Communication with the user stays German.
+- **CHANGELOG.md:** Keep a Changelog, in English, new entries under `## [Unreleased]`.
+- **Tags:** `V<x.y.z>` for releases, `V<x.y.z>.rc.<n>` for release candidates (same scheme as the user's other projects). Tags only on `main`, set by hand and only after agreement with the user. Before tagging, rename `## [Unreleased]` to `## [<x.y.z>] - <date>` or `## [<x.y.z>-rc.<n>] - <date>` and add a new empty `## [Unreleased]` – the pipeline refuses a release without a matching section.
+- **CI** (`.github/workflows/ci.yml`): every push to `develop`/`main` runs gofmt, vet, unit and integration tests. Images go to `ghcr.io/bjalbor/s3-layer-proxy`: `develop` → `:develop`; `main` without tag → no image; `V<x.y.z>.rc.<n>` → `:<x.y.z>-rc.<n>` + GitHub pre-release; `V<x.y.z>` → `:<x.y.z>` + `:latest` + GitHub release. Release tags are only built if the commit is on `main`.
+- No version file; the version only comes from the tag (image label).
+
+## Commands
 
 ```bash
-go build ./...                                    # bauen
-go vet ./... && gofmt -l .                        # Lint
-go test ./...                                     # Unit-Tests
-go test ./internal/config -run TestLoadDefaults   # einzelner Test
-go test -tags integration -count=1 ./internal/integration/...            # Integrationstests (braucht Docker)
+go build ./...                                    # build
+go vet ./... && gofmt -l .                        # lint
+go test ./...                                     # unit tests
+go test ./internal/config -run TestLoadDefaults   # single test
+go test -tags integration -count=1 ./internal/integration/...            # integration tests (needs Docker)
 go test -tags integration -count=1 ./internal/integration/... -run TestRange
-docker compose up --build                         # SeaweedFS (:8333) + Proxy (:7070), Zugangsdaten in docker-compose.yml
+docker compose up --build                         # SeaweedFS (:8333) + proxy (:7070), credentials in docker-compose.yml
 ```
 
-Auf dem Entwicklungsrechner ist Go ggf. nicht installiert – dann im Container ausführen (Docker-Socket und Host-Netz für testcontainers):
+Go may not be installed on the development machine – then run it in a container (Docker socket and host network for testcontainers):
 
 ```bash
 docker run --rm -u $(id -u):$(id -g) --group-add $(stat -c %g /var/run/docker.sock) --network host \
@@ -26,58 +37,60 @@ docker run --rm -u $(id -u):$(id -g) --group-add $(stat -c %g /var/run/docker.so
   -v /var/run/docker.sock:/var/run/docker.sock -v $PWD:/src -w /src golang:1.26 go test ./...
 ```
 
-## Struktur
+The race detector (`go test -race`) needs `CGO_ENABLED=1`.
 
-- `cmd/s3-layer-proxy` – `main`, lädt Config, startet `internal/server`
-- `internal/server` – verdrahtet Guard → `source` → `overlay` → `embedgw`; von `main` **und** Integrationstests genutzt
-- `internal/source` – `Reader`-Interface (nur lesende Methoden), SDK-Fehler → `s3err`; `Guard` (RoundTripper) lässt nur GET/HEAD durch und zählt
-- `internal/overlay` – das `backend.Backend`: `read.go` (Auflösung Layer live → Layer, Tombstone → `NoSuchKey`, kein Eintrag → Quelle), `write.go` (PUT/DELETE, bedingte Requests), `checksum.go`, `copy.go` (CopyObject; `openCopySource` löst die Kopierquelle wie GET auf, Copy-Source-Bedingungen liefern immer 412), `multipart.go` (komplett lokal; Checksumme des Objekts: FULL_OBJECT wird beim Zusammenfügen über die Daten berechnet, Default CRC64NVME, COMPOSITE aus den Part-Checksummen; `PartSizes` im Eintrag für GET/HEAD mit `partNumber`), `list.go` (Merge von Quelle und Layer für ListObjects v1/v2: `sourceIter` + `localIter` (gruppiert nach Delimiter), lokaler Eintrag gewinnt; CommonPrefix mit nur Tombstones darunter wird per `sourceGroupVisible` nachgeprüft; Pagination über den zuletzt gelieferten Namen als Untergrenze – eigener Token `s3lp1:`+Name base64, bei der Quelle als `StartAfter`; `list_test.go` vergleicht zufällige Szenarien mit einer Referenzimplementierung); `bucketCache` puffert Bucket-Existenz (versitygw ruft `GetBucketAcl` bei jedem Request, auch vor Schreibzugriffen – Bucket-Existenz ist damit vorab geprüft)
-- `internal/layer` – lokaler Layer ohne S3-Typen: `Stage` (Body → `tmp/`, MD5/Größe) + `Commit` (rename nach `objects/<id[:2]>/<id>`, bbolt-Eintrag, optionaler `check` für bedingte PUTs atomar in der Schreibtransaktion; ersetzte Datei wird erst nach Commit gelöscht). `OpenObject` versucht erneut, falls die Datei zwischen Lookup und Öffnen ersetzt wurde. `recover` beim Öffnen leert `tmp/` und löscht nicht referenzierte Objekt- und Part-Dateien. Multipart (`multipart.go`): Uploads im bbolt-Bucket `uploads`, Parts unter `uploads/<id>/`; `ConcatParts` → `Commit` → `DeleteUpload`; `CleanupUploads` entfernt alte Uploads (vom Backend periodisch nach `S3LP_MULTIPART_MAX_AGE`)
-- Checksummen: ohne Trailer prüft/berechnet `utils.NewHashReader` (Default CRC64NVME); bei aws-chunked mit Trailer hat der Body den Typ `middlewares.ChecksumReader` und versitygw prüft selbst – Wert nach dem Lesen über `Checksum()` holen
-- `internal/config` – `S3LP_*`-Umgebungsvariablen (`Load(getenv)` für Tests); vollständige Liste in `README.md`
-- `internal/integration` – Build-Tag `integration`; `TestMain` startet SeaweedFS (testcontainers), befüllt die Quelle direkt (Bucket `quelle` nur für Lesetests, `ueberlagerung` für Schreibtests, `merge` + Referenz `soll-merge` für den Listing-Merge: gleiche Operationen über den Proxy bzw. direkt an SeaweedFS; `soll-*` ist von der Unverändert-Prüfung ausgenommen. SeaweedFS listet leere „Ordner“ noch eine Weile als CommonPrefix – die Referenz wird daher an AWS-Semantik angeglichen), startet den Proxy einmal pro Prozess und prüft am Ende, dass die Quelle unverändert ist (SHA-256 aller Objekte) und `Guard.Blocked() == 0`
-- `dev/seaweedfs-s3.json` – Zugangsdaten der SeaweedFS-Quelle (Tests und Compose)
+## Structure
 
-Hinweise: versitygw übergibt nicht gesetzte Parameter teils als Zeiger auf `""` → vor dem Weiterreichen an die Quelle mit `nonEmpty` filtern. Inputs nie 1:1 an die Quelle geben, sondern neu aufbauen (sonst landen z. B. `ExpectedBucketOwner` oder Response-Overrides bei der Quelle). `EncodingType` nicht an die Quelle weitergeben – der versitygw-Controller kodiert die Keys selbst.
+- `cmd/s3-layer-proxy` – `main`, loads config, starts `internal/server`
+- `internal/server` – wires guard → `source` → `overlay` → `embedgw`; used by `main` **and** the integration tests
+- `internal/source` – `Reader` interface (read methods only), SDK errors → `s3err` (other source errors become InternalError, e.g. AccessDenied of the source must not reach the client as AccessDenied); `Guard` (RoundTripper) lets only GET/HEAD through and counts; `NewTransport` with timeouts for dial, TLS and response headers (no body limit)
+- `internal/overlay` – the `backend.Backend`: `read.go` (resolution: layer live → layer, tombstone → `NoSuchKey`, no entry → source), `write.go` (PUT/DELETE, conditional requests; DELETE on an existing tombstone without If-Match does not ask the source), `checksum.go`, `copy.go` (CopyObject; `openCopySource` resolves the copy source like GET, copy-source conditions always yield 412), `multipart.go` (fully local; object checksum: FULL_OBJECT is computed over the data while concatenating, default CRC64NVME, COMPOSITE from the part checksums; `PartSizes` in the entry for GET/HEAD with `partNumber`), `list.go` (merge of source and layer for ListObjects v1/v2: `sourceIter` + `localIter` (grouped by delimiter), local entry wins; a CommonPrefix with only tombstones below is re-checked via `sourceGroupVisible`; pagination uses the last returned name as lower bound – own token `s3lp1:`+name base64, passed to the source as `StartAfter`; `list_test.go` compares random scenarios with a reference implementation); `bucketCache` caches bucket existence (versitygw calls `GetBucketAcl` on every request, also before writes – so bucket existence is checked up front)
+- `internal/layer` – local layer without S3 types: `Stage` (body → `tmp/`, MD5/size) + `Commit` (rename to `objects/<id[:2]>/<id>`, fsync of the directory, bbolt entry, optional `check` for conditional PUTs atomically inside the write transaction; a replaced file is deleted only after the commit). `OpenObject` retries if the file was replaced between lookup and open. `recover` on open empties `tmp/`, deletes unreferenced object and part files and warns about live entries whose file is missing (they are not removed – that would silently expose the source version). Multipart (`multipart.go`): uploads in bbolt bucket `uploads`, parts under `uploads/<id>/`; `ConcatParts` → `Commit` → `DeleteUpload`; `CleanupUploads` removes old uploads (called periodically by the backend according to `S3LP_MULTIPART_MAX_AGE`)
+- Checksums: without trailer `utils.NewHashReader` verifies/computes (default CRC64NVME); with aws-chunked and trailer the body is a `middlewares.ChecksumReader` and versitygw verifies itself – get the value via `Checksum()` after reading
+- `internal/config` – `S3LP_*` environment variables (`Load(getenv)` for tests); full list in `README.md`
+- `internal/integration` – build tag `integration`; `TestMain` starts SeaweedFS (testcontainers) and fills the source directly (bucket `source` for read tests only, `overlay` for write tests, `merge` + reference `expected-merge` for the listing merge: same operations through the proxy and directly in SeaweedFS; `expected-*` is excluded from the unchanged check. SeaweedFS keeps listing empty "folders" as CommonPrefix for a while – the reference is therefore aligned with AWS semantics). The proxy runs inside the test process (`startProxy`/`restartProxy` with the same port and data directory, e.g. for the persistence test). At the end the test verifies that the source is unchanged (SHA-256 of all objects) and that no write request was blocked by the guard (summed over all proxy instances)
+- `dev/seaweedfs-s3.json` – credentials of the SeaweedFS source (tests and compose)
+- `.github/workflows/ci.yml` – see project rules
 
-## Rahmenbedingungen
+Notes: versitygw partly passes unset parameters as pointers to `""` → filter with `nonEmpty` before passing them to the source. Never pass inputs 1:1 to the source, always rebuild them (otherwise e.g. `ExpectedBucketOwner` or response overrides reach the source). Do not pass `EncodingType` to the source – the versitygw controller encodes the keys itself. versitygw writes internal errors to stderr itself.
 
-- **Sprache:** Go
-- **Betrieb:** Docker-Container
-- **Authentifizierung:** AWS Signature V4 in beide Richtungen – der Proxy prüft SigV4-signierte Client-Requests und signiert seine eigenen (lesenden) Requests an die Quelle mit eigenen Zugangsdaten.
-- **API-Umfang (v1):** GetObject, HeadObject, PutObject, DeleteObject, DeleteObjects, ListObjectsV2, ListObjects (v1), Multipart Upload inkl. UploadPartCopy, Range-Requests, CopyObject. Bucket-Verwaltung (Create/Delete), ACL-/Tagging-/Versioning-Schreibzugriffe → `NotImplemented`.
-- **Buckets:** 1:1 zur Quelle durchgereicht; der lokale Layer ist pro Bucket getrennt.
-- **Lesen aus der Quelle:** nur Streaming, kein Lese-Cache.
-- **Lokaler Layer:** Objektdaten als Dateien in einem Datenverzeichnis (Docker-Volume); Metadaten, Tombstones und Multipart-Status in **bbolt** (pure Go, kein CGO).
-- **S3-Frontend:** versitygw, eingebettet über `github.com/versity/versitygw/embedgw` (übernimmt SigV4 inkl. Chunk-/Trailer-Signaturen, Routing, XML). Wir implementieren nur ein eigenes `backend.Backend` (Overlay). Gewählt nach Spike gegen gofakes3 (keine SigV4-Prüfung, Datenkorruption bei signierten Chunks in Multipart-Parts). Fallstricke:
-  - Das mitgelieferte `backend/s3proxy` darf **nicht** verwendet werden – es schreibt ACLs/Metadaten in einen Meta-Bucket der Quelle.
-  - `GetObjectLockConfiguration`, `GetBucketVersioning`, `GetBucketPolicy`, `GetBucketCors` müssen „nicht konfiguriert“ liefern (`ErrObjectLockConfigurationNotFound`, leeres Output, `ErrNoSuchBucketPolicy`, `ErrNoSuchCORSConfiguration`); `BackendUnsupported` liefert 501 und bricht damit PUT/COPY/DELETE.
-  - `GetBucketAcl` wird bei jedem Request aufgerufen; `nil` = Owner ist Root-Account, unbekannter Bucket → `ErrNoSuchBucket`.
-  - `embedgw` erlaubt nur eine Gateway-Instanz pro Prozess (relevant für Tests → Start in `TestMain`).
-  - Checksummen (`x-amz-checksum-*`) prüft das Backend selbst, z. B. mit `s3api/utils.NewHashReader` (wie `backend/posix`).
-  - Nützliche Helfer: `backend.ParseObjectRange`, `backend.ParseCopySource`, `backend.EvaluatePreconditions`, `backend.ComputeMultipartETagFromPartETags`.
-- **Object-Tags: derzeit nicht notwendig** (geprüft 2026-11-22). Nextcloud (Object Storage `lib/private/Files/ObjectStore/S3*.php`, External Storage `AmazonS3.php`) ruft keine Tagging-Operationen auf. Die von Nextcloud genutzte `Aws\S3\MultipartCopy` liest/schreibt Tags nur bei `tags_directive` COPY/REPLACE (Default `UNSPECIFIED` = keine Tag-Operationen), Nextcloud setzt die Option nicht. Umsetzung daher: Tags werden nicht gespeichert, `GetObjectTagging` liefert für existierende Objekte eine leere Liste (nötig für die aws cli, die es vor Multipart-Kopien ab 8 MiB und bei `s3 mv` aufruft), `PutObjectTagging`/`DeleteObjectTagging` → `NotImplemented`, `x-amz-tagging` beim PUT wird ignoriert. Neu bewerten, falls weitere Clients Tags benötigen.
-- **Presigned URLs: derzeit nicht notwendig** (geprüft 2026-11-22). Nextcloud erzeugt vorsignierte GET-URLs für Direkt-Downloads nur, wenn in der S3-Konfiguration `use_presigned_url` gesetzt ist (Default `false`; gilt für Primary Object Storage und External Storage, beide über `S3ConnectionTrait::isUsePresignedUrl()`). Für den Betrieb mit dem Proxy `use_presigned_url` nicht aktivieren. Signaturen per Query-String (presigned) sind ungetestet; neu bewerten, falls ein Client sie benötigt.
-- **Nextcloud-Hinweis:** Der Bucket muss in der Quelle existieren – Nextcloud prüft ihn per HeadBucket (`verify_bucket_exists`, Default true) und versucht nur bei fehlendem Bucket ein `CreateBucket` – das liefert `NotImplemented`. `GetBucketVersioning` (External Storage) liefert „nicht konfiguriert“.
-- **Konfiguration:** über Umgebungsvariablen (Quell-Endpoint, Quell-Credentials, Client-Credentials, Datenverzeichnis, Port). Zunächst ein statisches Client-Credential-Paar.
+## Constraints
 
-## Zweck
+- **Language:** Go
+- **Operation:** Docker container (distroless, non-root UID 65532, port 7070, plain HTTP – TLS is not required, a reverse proxy can be put in front)
+- **Authentication:** AWS Signature V4 in both directions – the proxy verifies SigV4-signed client requests and signs its own (read) requests to the source with its own credentials.
+- **API scope (v1):** GetObject, HeadObject, PutObject, DeleteObject, DeleteObjects, ListObjectsV2, ListObjects (v1), multipart upload incl. UploadPartCopy, range requests, CopyObject. Bucket management (create/delete), writing ACLs/tags/versioning → `NotImplemented`.
+- **Buckets:** passed through 1:1 from the source; the local layer is separated per bucket.
+- **Reading from the source:** streaming only, no read cache.
+- **Local layer:** object data as files in a data directory (Docker volume); metadata, tombstones and multipart state in **bbolt** (pure Go, no CGO).
+- **S3 frontend:** versitygw, embedded via `github.com/versity/versitygw/embedgw` (handles SigV4 incl. chunk/trailer signatures, routing, XML). We only implement our own `backend.Backend` (overlay). Chosen after a spike against gofakes3 (no SigV4 verification, data corruption with signed chunks in multipart parts). Pitfalls:
+  - The bundled `backend/s3proxy` must **not** be used – it writes ACLs/metadata into a meta bucket of the source.
+  - `GetObjectLockConfiguration`, `GetBucketVersioning`, `GetBucketPolicy`, `GetBucketCors` must return "not configured" (`ErrObjectLockConfigurationNotFound`, empty output, `ErrNoSuchBucketPolicy`, `ErrNoSuchCORSConfiguration`); `BackendUnsupported` returns 501 and thereby breaks PUT/COPY/DELETE.
+  - `GetBucketAcl` is called on every request; `nil` = owner is the root account, unknown bucket → `ErrNoSuchBucket`.
+  - `embedgw` allows only one gateway instance per process (relevant for tests → start in `TestMain`).
+  - The backend verifies checksums (`x-amz-checksum-*`) itself, e.g. with `s3api/utils.NewHashReader` (like `backend/posix`).
+  - Useful helpers: `backend.ParseObjectRange`, `backend.ParseCopySource`, `backend.EvaluatePreconditions`, `backend.ComputeMultipartETagFromPartETags`.
+- **Object tags: currently not needed** (checked 2026-11-22). Nextcloud (object storage `lib/private/Files/ObjectStore/S3*.php`, external storage `AmazonS3.php`) does not call any tagging operations. The `Aws\S3\MultipartCopy` used by Nextcloud reads/writes tags only with `tags_directive` COPY/REPLACE (default `UNSPECIFIED` = no tag operations); Nextcloud does not set the option. Implementation therefore: tags are not stored, `GetObjectTagging` returns an empty set for existing objects (needed by the aws cli, which calls it before multipart copies from 8 MiB and on `s3 mv`), `PutObjectTagging`/`DeleteObjectTagging` → `NotImplemented`, `x-amz-tagging` on PUT is ignored. Re-evaluate if other clients need tags.
+- **Presigned URLs: currently not needed** (checked 2026-11-22). Nextcloud creates presigned GET URLs for direct downloads only if `use_presigned_url` is set in the S3 configuration (default `false`; applies to primary object storage and external storage, both via `S3ConnectionTrait::isUsePresignedUrl()`). Do not enable `use_presigned_url` when running with the proxy. Query-string signatures (presigned) are untested; re-evaluate if a client needs them.
+- **Nextcloud:** the bucket must exist in the source – Nextcloud checks it via HeadBucket (`verify_bucket_exists`, default true) and only tries `CreateBucket` if it is missing, which returns `NotImplemented`. `GetBucketVersioning` (external storage) returns "not configured". Tested successfully with Nextcloud on 2026-12-14 (release candidate).
+- **Configuration:** via environment variables (source endpoint, source credentials, client credentials, data directory, port). One static client credential pair.
 
-Der S3 Layer Proxy bietet S3-kompatible Grundfunktionalität vor einem bestehenden S3-Speicher (der „Quelle“) und legt einen lokalen Schreib-Layer (Copy-on-Write / Overlay) darüber.
+## Purpose
 
-**Harte Invariante:** Auf die Quelle werden unter keinen Umständen schreibende Zugriffe ausgeführt. Jeder Codepfad, der mit der Quelle spricht, darf nur lesende Operationen (GET/HEAD/LIST) verwenden. Am besten wird das strukturell abgesichert (z. B. ein Quell-Client, der nur Lese-Methoden anbietet).
+The S3 Layer Proxy offers basic S3-compatible functionality in front of an existing S3 storage (the "source") and puts a local write layer (copy-on-write / overlay) on top of it. Original description: `DESCRIPTION.md`.
 
-## Verhalten (Lese-/Schreibpfad)
+**Hard invariant:** under no circumstances are writes performed on the source. Every code path that talks to the source may only use read operations (GET/HEAD/LIST). This is enforced structurally (a source client that only offers read methods, plus the guard at HTTP level).
 
-- **Lesen:** zuerst lokaler Layer; existiert das Objekt dort, wird es von dort ausgeliefert. Sonst aus der Quelle holen (Streaming oder mit Zwischenspeicherung). Existiert es in keinem der beiden: S3-konformer Fehler (NoSuchKey).
-- **Schreiben:** immer in den lokalen Layer (eigenes Dateisystem), unabhängig davon, ob das Objekt in der Quelle existiert. Der Proxy merkt sich die Existenz lokal gespeicherter Objekte; lokale Objekte überdecken gleichnamige Objekte der Quelle bei späteren Lesezugriffen.
-- **Löschen:** über Tombstones im lokalen Layer. Ein gelöschtes Objekt ist danach für Clients nicht mehr sichtbar (NoSuchKey, fehlt im Listing), auch wenn es in der Quelle weiter existiert. Ein erneutes PUT hebt den Tombstone auf.
-- **Listing:** ListObjectsV2 führt Quelle und lokalen Layer zusammen: lokale Objekte überdecken Quellobjekte, Tombstones blenden sie aus. Prefix, Delimiter und Pagination müssen über beide Ebenen hinweg korrekt sein.
-- **CopyObject:** Das Ziel liegt immer im lokalen Layer. Die Kopierquelle wird wie beim Lesen aufgelöst (lokal → Quelle). Es wird also nie serverseitig in der Quelle kopiert.
+## Behaviour (read/write path)
 
-## Geplante Teststrategie (Integrationstests)
+- **Read:** local layer first; if the object exists there, it is served from there. Otherwise it is streamed from the source. If it exists in neither: S3-compliant error (NoSuchKey).
+- **Write:** always into the local layer (own file system), regardless of whether the object exists in the source. Local objects hide source objects with the same name on later reads.
+- **Delete:** via tombstones in the local layer. A deleted object is no longer visible to clients (NoSuchKey, missing from listings), even if it still exists in the source. A new PUT lifts the tombstone.
+- **Listing:** ListObjectsV2 merges source and local layer: local objects hide source objects, tombstones hide them. Prefix, delimiter and pagination must be correct across both levels.
+- **CopyObject:** the destination is always in the local layer. The copy source is resolved like a read (local → source). Nothing is ever copied server-side in the source.
 
-- SeaweedFS in Docker als Quellsystem
-- Quelle mit zufälligen Testdaten befüllen
-- Proxy mit den Szenarien aus `DESCRIPTION.md` abfragen (Datei nur in Quelle, nirgends vorhanden, neu geschrieben, Quelle überschrieben) und prüfen, ob die richtigen Inhalte geliefert werden
-- Abschließend prüfen, dass die Daten in der Quelle unverändert sind (z. B. Checksummen vorher/nachher vergleichen)
+## Test strategy (integration tests)
+
+- SeaweedFS in Docker as source system, filled with random test data
+- The proxy is queried with the scenarios from `DESCRIPTION.md` (file only in the source, nowhere, newly written, source overwritten) and the delivered content is checked
+- Finally the test verifies that the data in the source is unchanged (checksums before/after) and that no write request was blocked by the guard

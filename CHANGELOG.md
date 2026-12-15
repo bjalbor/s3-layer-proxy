@@ -1,21 +1,22 @@
 # Changelog
 
-Alle nennenswerten Änderungen an diesem Projekt werden in dieser Datei dokumentiert.
+All notable changes to this project are documented in this file.
 
-Das Format basiert auf [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
-## [1.0.0-rc.1] - 2026-11-22
-
 ### Added
 
-- S3-Endpoint (SigV4) mit lesendem Durchreichen an die Quelle, Docker-Image und Integrationstests mit SeaweedFS
-- Schreibzugriffe (PUT, DELETE, DeleteObjects) im lokalen Layer, gelöschte Quellobjekte werden per Tombstone ausgeblendet
-- Listings (ListObjects v1/v2) zeigen den zusammengeführten Stand aus Quelle und lokalem Layer
-- CopyObject und Multipart-Uploads (inkl. UploadPartCopy) im lokalen Layer, Aufräumen verwaister Uploads
-- Access-Log im AWS-Format (`S3LP_ACCESS_LOG`), README mit Konfiguration, Betrieb und Nextcloud-Hinweisen
+- S3 endpoint (SigV4) that streams reads from the source, Docker image and integration tests with SeaweedFS
+- Writes (PUT, DELETE, DeleteObjects) in the local layer; deleted source objects are hidden by tombstones
+- Listings (ListObjects v1/v2) show the merged state of source and local layer
+- CopyObject and multipart uploads (incl. UploadPartCopy) in the local layer, cleanup of orphaned uploads
+- Access log in AWS format (`S3LP_ACCESS_LOG`), README with configuration, operations and Nextcloud notes
+- GitHub Actions pipeline with images in the GitHub Container Registry and GitHub releases
+- Apache License 2.0
 
 ### Changed
 
-- Timeouts für Verbindungen zur Quelle, Verzeichnis-fsync beim Ablegen von Dateien im lokalen Layer
+- Timeouts for connections to the source, directory fsync when storing files in the local layer
+- Project language is English (code comments, log messages, documentation)

@@ -28,23 +28,23 @@ func TestMultipartLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for nr, data := range map[int32]string{1: "eins-", 2: "zwei-", 3: "drei"} {
+	for nr, data := range map[int32]string{1: "one--", 2: "two--", 3: "thre"} {
 		if _, err := s.CommitPart(u.ID, nr, stage(t, s, data), Part{ETag: `"x"`}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Part 2 ersetzen: alte Datei muss verschwinden
-	if _, err := s.CommitPart(u.ID, 2, stage(t, s, "ZWEI-"), Part{ETag: `"y"`}); err != nil {
+	// replace part 2: the old file must disappear
+	if _, err := s.CommitPart(u.ID, 2, stage(t, s, "TWO--"), Part{ETag: `"y"`}); err != nil {
 		t.Fatal(err)
 	}
 	files, _ := os.ReadDir(s.uploadDir(u.ID))
 	if len(files) != 3 {
-		t.Fatalf("erwartet 3 Part-Dateien, gefunden %d", len(files))
+		t.Fatalf("expected 3 part files, found %d", len(files))
 	}
 
 	u, ok, err := s.GetUpload(u.ID)
 	if err != nil || !ok || len(u.Parts) != 3 || u.Parts[2].ETag != `"y"` || u.Template.ContentType != "text/plain" {
-		t.Fatalf("Upload falsch: %+v %v %v", u, ok, err)
+		t.Fatalf("wrong upload: %+v %v %v", u, ok, err)
 	}
 
 	var seen strings.Builder
@@ -52,8 +52,8 @@ func TestMultipartLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seen.String() != "eins-ZWEI-drei" || st.Size != 14 {
-		t.Fatalf("Concat falsch: %q (%d)", seen.String(), st.Size)
+	if seen.String() != "one--TWO--thre" || st.Size != 14 {
+		t.Fatalf("wrong concat: %q (%d)", seen.String(), st.Size)
 	}
 	if _, err := s.Commit("b", "k", st, Entry{ETag: `"mp-3"`, PartSizes: []int64{5, 5, 4}}, nil); err != nil {
 		t.Fatal(err)
@@ -62,18 +62,18 @@ func TestMultipartLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(s.uploadDir(u.ID)); !os.IsNotExist(err) {
-		t.Fatal("Upload-Verzeichnis nicht entfernt")
+		t.Fatal("upload directory not removed")
 	}
 	e, data, _ := read(t, s, "b", "k")
-	if data != "eins-ZWEI-drei" || len(e.PartSizes) != 3 {
-		t.Fatalf("Objekt falsch: %q %+v", data, e)
+	if data != "one--TWO--thre" || len(e.PartSizes) != 3 {
+		t.Fatalf("wrong object: %q %+v", data, e)
 	}
 
 	if err := s.DeleteUpload(u.ID); !errors.Is(err, ErrNoSuchUpload) {
-		t.Fatalf("ErrNoSuchUpload erwartet: %v", err)
+		t.Fatalf("expected ErrNoSuchUpload: %v", err)
 	}
 	if _, err := s.CommitPart(u.ID, 1, stage(t, s, "x"), Part{}); !errors.Is(err, ErrNoSuchUpload) {
-		t.Fatalf("ErrNoSuchUpload erwartet: %v", err)
+		t.Fatalf("expected ErrNoSuchUpload: %v", err)
 	}
 }
 
@@ -90,14 +90,14 @@ func TestListAndCleanupUploads(t *testing.T) {
 	mk("b", "z", t0)
 	old := mk("b", "a", t0)
 	mk("b", "a", t0.Add(time.Hour))
-	mk("anderer", "a", t0)
+	mk("other", "a", t0)
 
 	list, err := s.ListUploads("b")
 	if err != nil || len(list) != 3 {
 		t.Fatalf("ListUploads: %v %v", list, err)
 	}
 	if list[0].ID != old.ID || list[1].Key != "a" || list[2].Key != "z" {
-		t.Fatalf("Sortierung falsch: %+v", list)
+		t.Fatalf("wrong order: %+v", list)
 	}
 
 	n, err := s.CleanupUploads(t0.Add(30 * time.Minute))
@@ -106,7 +106,7 @@ func TestListAndCleanupUploads(t *testing.T) {
 	}
 	list, _ = s.ListUploads("b")
 	if len(list) != 1 || !list[0].Initiated.Equal(t0.Add(time.Hour)) {
-		t.Fatalf("nach Cleanup: %+v", list)
+		t.Fatalf("after cleanup: %+v", list)
 	}
 }
 
@@ -117,20 +117,20 @@ func TestRecoverUploads(t *testing.T) {
 		t.Fatal(err)
 	}
 	u, _ := s.CreateUpload("b", "k", Entry{}, time.Now())
-	if _, err := s.CommitPart(u.ID, 1, stage(t, s, "teil"), Part{}); err != nil {
+	if _, err := s.CommitPart(u.ID, 1, stage(t, s, "part"), Part{}); err != nil {
 		t.Fatal(err)
 	}
 	_ = s.Close()
 
-	_ = os.WriteFile(filepath.Join(dir, "uploads", u.ID, "00002-verwaist"), []byte("x"), 0o640)
-	_ = os.MkdirAll(filepath.Join(dir, "uploads", "unbekannt"), 0o750)
+	_ = os.WriteFile(filepath.Join(dir, "uploads", u.ID, "00002-orphaned"), []byte("x"), 0o640)
+	_ = os.MkdirAll(filepath.Join(dir, "uploads", "unknown"), 0o750)
 
 	s = openStore(t, dir)
-	if _, err := os.Stat(filepath.Join(dir, "uploads", "unbekannt")); !os.IsNotExist(err) {
-		t.Error("verwaistes Upload-Verzeichnis nicht entfernt")
+	if _, err := os.Stat(filepath.Join(dir, "uploads", "unknown")); !os.IsNotExist(err) {
+		t.Error("orphaned upload directory not removed")
 	}
 	files, _ := os.ReadDir(s.uploadDir(u.ID))
 	if len(files) != 1 {
-		t.Errorf("verwaiste Part-Datei nicht entfernt: %d Dateien", len(files))
+		t.Errorf("orphaned part file not removed: %d files", len(files))
 	}
 }

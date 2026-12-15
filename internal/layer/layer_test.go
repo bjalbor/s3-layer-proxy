@@ -66,28 +66,28 @@ func TestPutGetOverwrite(t *testing.T) {
 	dir := t.TempDir()
 	s := openStore(t, dir)
 
-	e := put(t, s, "b", "a/../x", "eins")
-	sum := md5.Sum([]byte("eins"))
-	if e.State != Live || e.Size != 4 || e.ETag != `"`+hex.EncodeToString(sum[:])+`"` {
-		t.Fatalf("unerwarteter Eintrag: %+v", e)
+	e := put(t, s, "b", "a/../x", "one")
+	sum := md5.Sum([]byte("one"))
+	if e.State != Live || e.Size != 3 || e.ETag != `"`+hex.EncodeToString(sum[:])+`"` {
+		t.Fatalf("unexpected entry: %+v", e)
 	}
 	got, data, _ := read(t, s, "b", "a/../x")
-	if data != "eins" || got.ContentType != "text/plain" {
-		t.Fatalf("gelesen: %q %+v", data, got)
+	if data != "one" || got.ContentType != "text/plain" {
+		t.Fatalf("read: %q %+v", data, got)
 	}
 
-	put(t, s, "b", "a/../x", "zwei, länger")
+	put(t, s, "b", "a/../x", "two, longer")
 	_, data, _ = read(t, s, "b", "a/../x")
-	if data != "zwei, länger" {
-		t.Fatalf("nach Überschreiben: %q", data)
+	if data != "two, longer" {
+		t.Fatalf("after overwrite: %q", data)
 	}
 	if n := countFiles(t, dir); n != 1 {
-		t.Fatalf("alte Datei nicht entfernt: %d Dateien", n)
+		t.Fatalf("old file not removed: %d files", n)
 	}
 
-	// Gleicher Key in anderem Bucket ist unabhängig
-	if _, _, ok := read(t, s, "anderer", "a/../x"); ok {
-		t.Fatal("Eintrag darf nur im eigenen Bucket existieren")
+	// the same key in another bucket is independent
+	if _, _, ok := read(t, s, "other", "a/../x"); ok {
+		t.Fatal("entry must exist only in its own bucket")
 	}
 }
 
@@ -95,33 +95,33 @@ func TestDeleteAndTombstone(t *testing.T) {
 	dir := t.TempDir()
 	s := openStore(t, dir)
 
-	put(t, s, "b", "k", "daten")
+	put(t, s, "b", "k", "data")
 	if err := s.Delete("b", "k", true); err != nil {
 		t.Fatal(err)
 	}
 	e, f, ok, err := s.OpenObject("b", "k")
 	if err != nil || !ok || f != nil || e.State != Tombstone {
-		t.Fatalf("Tombstone erwartet: %+v ok=%v f=%v err=%v", e, ok, f, err)
+		t.Fatalf("expected tombstone: %+v ok=%v f=%v err=%v", e, ok, f, err)
 	}
 	if n := countFiles(t, dir); n != 0 {
-		t.Fatalf("Datei nach Tombstone nicht entfernt: %d", n)
+		t.Fatalf("file not removed after tombstone: %d", n)
 	}
 
-	// PUT hebt den Tombstone auf
-	put(t, s, "b", "k", "neu")
-	if _, data, _ := read(t, s, "b", "k"); data != "neu" {
-		t.Fatalf("nach erneutem PUT: %q", data)
+	// PUT lifts the tombstone
+	put(t, s, "b", "k", "new")
+	if _, data, _ := read(t, s, "b", "k"); data != "new" {
+		t.Fatalf("after new PUT: %q", data)
 	}
 
-	// Delete ohne Tombstone entfernt den Eintrag ganz
+	// Delete without tombstone removes the entry entirely
 	if err := s.Delete("b", "k", false); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, _ := s.Get("b", "k"); ok {
-		t.Fatal("Eintrag sollte entfernt sein")
+		t.Fatal("entry should be removed")
 	}
-	// Delete auf nicht existierendem Eintrag ist kein Fehler
-	if err := s.Delete("b", "gibtsnicht", false); err != nil {
+	// Delete on a missing entry is not an error
+	if err := s.Delete("b", "missing", false); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -129,14 +129,14 @@ func TestDeleteAndTombstone(t *testing.T) {
 func TestStageReaderError(t *testing.T) {
 	dir := t.TempDir()
 	s := openStore(t, dir)
-	boom := errors.New("checksumme falsch")
-	_, err := s.Stage(io.MultiReader(strings.NewReader("teil"), errReader{boom}))
+	boom := errors.New("wrong checksum")
+	_, err := s.Stage(io.MultiReader(strings.NewReader("part"), errReader{boom}))
 	if !errors.Is(err, boom) {
-		t.Fatalf("Fehler des Readers erwartet, bekommen %v", err)
+		t.Fatalf("expected the reader error, got %v", err)
 	}
 	entries, _ := os.ReadDir(filepath.Join(dir, "tmp"))
 	if len(entries) != 0 {
-		t.Fatalf("Temp-Datei nicht entfernt: %d", len(entries))
+		t.Fatalf("temp file not removed: %d", len(entries))
 	}
 }
 
@@ -147,22 +147,22 @@ func (r errReader) Read([]byte) (int, error) { return 0, r.err }
 func TestCommitCheckPreventsWrite(t *testing.T) {
 	dir := t.TempDir()
 	s := openStore(t, dir)
-	put(t, s, "b", "k", "alt")
+	put(t, s, "b", "k", "old")
 
-	st, _ := s.Stage(strings.NewReader("neu"))
+	st, _ := s.Stage(strings.NewReader("new"))
 	defer st.Discard()
 	denied := errors.New("precondition failed")
 	_, err := s.Commit("b", "k", st, Entry{}, func(old *Entry) error {
 		if old == nil || old.State != Live {
-			t.Errorf("alter Eintrag fehlt: %+v", old)
+			t.Errorf("old entry missing: %+v", old)
 		}
 		return denied
 	})
 	if !errors.Is(err, denied) {
-		t.Fatalf("Fehler aus check erwartet: %v", err)
+		t.Fatalf("expected the error from check: %v", err)
 	}
-	if _, data, _ := read(t, s, "b", "k"); data != "alt" {
-		t.Fatalf("Objekt wurde trotz check-Fehler ersetzt: %q", data)
+	if _, data, _ := read(t, s, "b", "k"); data != "old" {
+		t.Fatalf("object was replaced despite check error: %q", data)
 	}
 }
 
@@ -172,23 +172,23 @@ func TestRecover(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	put(t, s, "b", "bleibt", "daten")
+	put(t, s, "b", "stays", "data")
 	_ = s.Close()
 
-	// Absturz simulieren: Temp-Datei und verwaiste Objektdatei
+	// simulate a crash: temp file and orphaned object file
 	_ = os.WriteFile(filepath.Join(dir, "tmp", "stage-123"), []byte("x"), 0o640)
 	_ = os.MkdirAll(filepath.Join(dir, "objects", "ff"), 0o750)
 	_ = os.WriteFile(filepath.Join(dir, "objects", "ff", "ffffffffffffffffffffffffffffffff"), []byte("x"), 0o640)
 
 	s = openStore(t, dir)
 	if entries, _ := os.ReadDir(filepath.Join(dir, "tmp")); len(entries) != 0 {
-		t.Errorf("tmp nicht geleert")
+		t.Errorf("tmp not emptied")
 	}
 	if n := countFiles(t, dir); n != 1 {
-		t.Errorf("verwaiste Datei nicht entfernt: %d Dateien", n)
+		t.Errorf("orphaned file not removed: %d files", n)
 	}
-	if _, data, _ := read(t, s, "b", "bleibt"); data != "daten" {
-		t.Errorf("gültiges Objekt beschädigt: %q", data)
+	if _, data, _ := read(t, s, "b", "stays"); data != "data" {
+		t.Errorf("valid object damaged: %q", data)
 	}
 }
 
@@ -224,15 +224,15 @@ func TestScan(t *testing.T) {
 			t.Fatal(err)
 		}
 		if keys(got) != tc.want {
-			t.Errorf("Scan(%q,%q,%d) = %s, erwartet %s", tc.prefix, tc.after, tc.limit, keys(got), tc.want)
+			t.Errorf("Scan(%q,%q,%d) = %s, expected %s", tc.prefix, tc.after, tc.limit, keys(got), tc.want)
 		}
 	}
-	if got, _ := s.Scan("anderer", "", "", 10); len(got) != 0 {
-		t.Errorf("unbekannter Bucket sollte leer sein: %v", got)
+	if got, _ := s.Scan("other", "", "", 10); len(got) != 0 {
+		t.Errorf("unknown bucket should be empty: %v", got)
 	}
 }
 
-// Paralleles Überschreiben und Lesen: Leser bekommen immer einen vollständigen Stand.
+// Concurrent overwrite and read: readers always get a complete version.
 func TestConcurrentOverwriteAndRead(t *testing.T) {
 	s := openStore(t, t.TempDir())
 	versions := []string{strings.Repeat("a", 10000), strings.Repeat("b", 20000), strings.Repeat("c", 5000)}
@@ -262,7 +262,7 @@ func TestConcurrentOverwriteAndRead(t *testing.T) {
 					ok = ok || bytes.Equal(b, []byte(v))
 				}
 				if !ok {
-					t.Errorf("unvollständiger Stand gelesen (%d Bytes)", len(b))
+					t.Errorf("incomplete version read (%d bytes)", len(b))
 					return
 				}
 			}

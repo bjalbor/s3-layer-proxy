@@ -16,31 +16,31 @@ import (
 
 func TestContentMD5(t *testing.T) {
 	ctx := context.Background()
-	data := []byte("prüfsumme per Content-MD5")
+	data := []byte("checksum via Content-MD5")
 	sum := md5.Sum(data)
 	_, err := proxyClient().PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(wbucket), Key: aws.String("md5/ok"),
 		Body: bytes.NewReader(data), ContentMD5: aws.String(base64.StdEncoding.EncodeToString(sum[:]))})
 	if err != nil {
-		t.Fatalf("korrekte Content-MD5: %v", err)
+		t.Fatalf("correct Content-MD5: %v", err)
 	}
-	wrong := md5.Sum([]byte("anderer inhalt"))
-	_, err = proxyClient().PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(wbucket), Key: aws.String("md5/falsch"),
+	wrong := md5.Sum([]byte("other content"))
+	_, err = proxyClient().PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(wbucket), Key: aws.String("md5/wrong"),
 		Body: bytes.NewReader(data), ContentMD5: aws.String(base64.StdEncoding.EncodeToString(wrong[:]))})
 	requireCode(t, err, "BadDigest")
-	_, err = wget(t, proxyClient(), "md5/falsch")
+	_, err = wget(t, proxyClient(), "md5/wrong")
 	requireCode(t, err, "NoSuchKey")
 }
 
-// Der Layer (Objekte, Tombstones, laufende Multipart-Uploads) übersteht einen
-// Neustart des Proxys.
+// The layer (objects, tombstones, pending multipart uploads) survives a
+// restart of the proxy.
 func TestPersistenceAcrossRestart(t *testing.T) {
 	ctx := context.Background()
 	c := proxyClient()
-	neu := randBytes(4096)
-	wput(t, "restart/neu.bin", neu)
-	ueber := []byte("überschreibt die Quelle, auch nach Neustart")
-	wput(t, "c/sub/datei-04.bin", ueber)
-	wdelete(t, "b/datei-01.bin")
+	fresh := randBytes(4096)
+	wput(t, "restart/new.bin", fresh)
+	overwrite := []byte("overwrites the source, also after a restart")
+	wput(t, "c/sub/file-04.bin", overwrite)
+	wdelete(t, "b/file-01.bin")
 
 	cmu, err := c.CreateMultipartUpload(ctx, &s3.CreateMultipartUploadInput{Bucket: aws.String(wbucket), Key: aws.String("restart/mp.bin")})
 	if err != nil {
@@ -54,21 +54,21 @@ func TestPersistenceAcrossRestart(t *testing.T) {
 	}
 
 	if err := restartProxy(); err != nil {
-		t.Fatalf("Neustart: %v", err)
+		t.Fatalf("restart: %v", err)
 	}
 	c = proxyClient()
 
-	requireContent(t, "restart/neu.bin", neu)
-	requireContent(t, "c/sub/datei-04.bin", ueber)
-	_, err = wget(t, c, "b/datei-01.bin")
+	requireContent(t, "restart/new.bin", fresh)
+	requireContent(t, "c/sub/file-04.bin", overwrite)
+	_, err = wget(t, c, "b/file-01.bin")
 	requireCode(t, err, "NoSuchKey")
-	requireSourceUnchanged(t, "c/sub/datei-04.bin")
-	requireSourceUnchanged(t, "b/datei-01.bin")
+	requireSourceUnchanged(t, "c/sub/file-04.bin")
+	requireSourceUnchanged(t, "b/file-01.bin")
 
 	if _, err := c.CompleteMultipartUpload(ctx, &s3.CompleteMultipartUploadInput{Bucket: aws.String(wbucket), Key: aws.String("restart/mp.bin"),
 		UploadId: cmu.UploadId, MultipartUpload: &types.CompletedMultipartUpload{Parts: []types.CompletedPart{
 			{PartNumber: aws.Int32(1), ETag: up.ETag}}}}); err != nil {
-		t.Fatalf("Complete nach Neustart: %v", err)
+		t.Fatalf("complete after restart: %v", err)
 	}
 	requireContent(t, "restart/mp.bin", part)
 }

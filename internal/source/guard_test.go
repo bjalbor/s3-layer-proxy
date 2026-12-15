@@ -22,7 +22,7 @@ func TestGuardAllowsOnlyGetAndHead(t *testing.T) {
 		req, _ := http.NewRequest(m, srv.URL, nil)
 		resp, err := client.Do(req)
 		if err != nil {
-			t.Fatalf("%s sollte durchgehen: %v", m, err)
+			t.Fatalf("%s should pass: %v", m, err)
 		}
 		resp.Body.Close()
 	}
@@ -30,14 +30,14 @@ func TestGuardAllowsOnlyGetAndHead(t *testing.T) {
 		req, _ := http.NewRequest(m, srv.URL+"/bucket/key", strings.NewReader("data"))
 		_, err := client.Do(req)
 		if !errors.Is(err, ErrWriteBlocked) {
-			t.Errorf("%s sollte blockiert werden, err=%v", m, err)
+			t.Errorf("%s should be blocked, err=%v", m, err)
 		}
 	}
 
 	if len(hits) != 2 {
-		t.Errorf("Server hat %d Requests gesehen (%v), erwartet 2", len(hits), hits)
+		t.Errorf("server saw %d requests (%v), expected 2", len(hits), hits)
 	}
 	if g.Allowed() != 2 || g.Blocked() != 6 {
-		t.Errorf("Zähler falsch: allowed=%d blocked=%d", g.Allowed(), g.Blocked())
+		t.Errorf("wrong counters: allowed=%d blocked=%d", g.Allowed(), g.Blocked())
 	}
 }

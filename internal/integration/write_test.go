@@ -18,7 +18,7 @@ import (
 	miniocreds "github.com/minio/minio-go/v7/pkg/credentials"
 )
 
-// Schreibtests laufen gegen den Bucket "ueberlagerung".
+// Write tests run against the bucket "overlay".
 
 func wput(t *testing.T, key string, data []byte) *s3.PutObjectOutput {
 	t.Helper()
@@ -48,45 +48,45 @@ func wdelete(t *testing.T, key string) {
 	}
 }
 
-// requireSourceUnchanged prüft direkt an der Quelle, dass key unverändert ist.
+// requireSourceUnchanged checks directly in the source that key is unchanged.
 func requireSourceUnchanged(t *testing.T, key string) {
 	t.Helper()
 	got, err := wget(t, srcAdmin, key)
 	if err != nil {
-		t.Fatalf("Quelle %s: %v", key, err)
+		t.Fatalf("source %s: %v", key, err)
 	}
 	if !bytes.Equal(got, wseeded[key]) {
-		t.Fatalf("Quelle %s wurde verändert", key)
+		t.Fatalf("source %s was modified", key)
 	}
 }
 
-// Szenario c: Datei, die nicht in der Quelle existiert, wird lokal geschrieben
-// und danach aus dem Layer geliefert.
+// Scenario c: a file that does not exist in the source is written locally
+// and then served from the layer.
 func TestWriteNewObject(t *testing.T) {
 	data := randBytes(100_000)
-	out := wput(t, "neu/c.bin", data)
-	got, err := wget(t, proxyClient(), "neu/c.bin")
+	out := wput(t, "new/c.bin", data)
+	got, err := wget(t, proxyClient(), "new/c.bin")
 	if err != nil || !bytes.Equal(got, data) {
-		t.Fatalf("Inhalt weicht ab: %v", err)
+		t.Fatalf("content differs: %v", err)
 	}
-	head, err := proxyClient().HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(wbucket), Key: aws.String("neu/c.bin")})
+	head, err := proxyClient().HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(wbucket), Key: aws.String("new/c.bin")})
 	if err != nil || aws.ToString(head.ETag) != aws.ToString(out.ETag) || aws.ToInt64(head.ContentLength) != int64(len(data)) {
-		t.Fatalf("HEAD passt nicht: %+v %v", head, err)
+		t.Fatalf("HEAD does not match: %+v %v", head, err)
 	}
-	// In der Quelle existiert das Objekt nicht.
-	_, err = srcAdmin.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(wbucket), Key: aws.String("neu/c.bin")})
+	// The object does not exist in the source.
+	_, err = srcAdmin.HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(wbucket), Key: aws.String("new/c.bin")})
 	requireStatus(t, err, http.StatusNotFound)
 }
 
-// Szenario d: Datei, die in der Quelle existiert, wird überschrieben; der Proxy
-// liefert die neue Version, die Quelle behält die alte.
+// Scenario d: a file that exists in the source is overwritten; the proxy
+// serves the new version, the source keeps the old one.
 func TestOverwriteSourceObject(t *testing.T) {
-	key := "a/datei-01.bin"
-	data := []byte("neue Version aus dem Layer")
+	key := "a/file-01.bin"
+	data := []byte("new version from the layer")
 	wput(t, key, data)
 	got, err := wget(t, proxyClient(), key)
 	if err != nil || !bytes.Equal(got, data) {
-		t.Fatalf("Proxy liefert nicht die neue Version: %q %v", got, err)
+		t.Fatalf("proxy does not serve the new version: %q %v", got, err)
 	}
 	requireSourceUnchanged(t, key)
 }
@@ -97,7 +97,7 @@ func TestMetadataAndContentType(t *testing.T) {
 		Bucket: aws.String(wbucket), Key: aws.String("meta/x.json"), Body: bytes.NewReader([]byte("{}")),
 		ContentType: aws.String("application/json"), CacheControl: aws.String("no-cache"),
 		ContentDisposition: aws.String(`attachment; filename="x.json"`),
-		Metadata:           map[string]string{"projekt": "bwb", "stufe": "2"},
+		Metadata:           map[string]string{"project": "s3lp", "stage": "2"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -108,8 +108,8 @@ func TestMetadataAndContentType(t *testing.T) {
 	}
 	if aws.ToString(head.ContentType) != "application/json" || aws.ToString(head.CacheControl) != "no-cache" ||
 		aws.ToString(head.ContentDisposition) != `attachment; filename="x.json"` ||
-		head.Metadata["projekt"] != "bwb" || head.Metadata["stufe"] != "2" {
-		t.Fatalf("Metadaten nicht übernommen: %+v", head)
+		head.Metadata["project"] != "s3lp" || head.Metadata["stage"] != "2" {
+		t.Fatalf("metadata not stored: %+v", head)
 	}
 }
 
@@ -117,31 +117,31 @@ func TestLocalRangeAndConditional(t *testing.T) {
 	ctx := context.Background()
 	c := proxyClient()
 	data := randBytes(1 << 20)
-	out := wput(t, "lokal/range.bin", data)
+	out := wput(t, "local/range.bin", data)
 
-	r, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(wbucket), Key: aws.String("lokal/range.bin"), Range: aws.String("bytes=1000-1999")})
+	r, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(wbucket), Key: aws.String("local/range.bin"), Range: aws.String("bytes=1000-1999")})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, _ := io.ReadAll(r.Body)
 	r.Body.Close()
 	if !bytes.Equal(got, data[1000:2000]) || aws.ToString(r.ContentRange) != "bytes 1000-1999/1048576" {
-		t.Fatalf("Range falsch: %d Bytes, Content-Range %q", len(got), aws.ToString(r.ContentRange))
+		t.Fatalf("wrong range: %d bytes, Content-Range %q", len(got), aws.ToString(r.ContentRange))
 	}
-	_, err = c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(wbucket), Key: aws.String("lokal/range.bin"), Range: aws.String("bytes=99999999-")})
+	_, err = c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(wbucket), Key: aws.String("local/range.bin"), Range: aws.String("bytes=99999999-")})
 	requireCode(t, err, "InvalidRange")
 
-	_, err = c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(wbucket), Key: aws.String("lokal/range.bin"), IfNoneMatch: out.ETag})
+	_, err = c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(wbucket), Key: aws.String("local/range.bin"), IfNoneMatch: out.ETag})
 	requireStatus(t, err, http.StatusNotModified)
-	_, err = c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(wbucket), Key: aws.String("lokal/range.bin"), IfMatch: aws.String(`"falsch"`)})
+	_, err = c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(wbucket), Key: aws.String("local/range.bin"), IfMatch: aws.String(`"wrong"`)})
 	requireCode(t, err, "PreconditionFailed")
 }
 
-// Löschen eines Quellobjekts: Tombstone verdeckt es, die Quelle bleibt unverändert,
-// ein erneuter PUT macht es wieder sichtbar.
+// Deleting a source object: a tombstone hides it, the source stays unchanged,
+// a new PUT makes it visible again.
 func TestDeleteSourceObject(t *testing.T) {
 	ctx := context.Background()
-	key := "b/datei-02.bin"
+	key := "b/file-02.bin"
 	wdelete(t, key)
 
 	_, err := wget(t, proxyClient(), key)
@@ -150,22 +150,22 @@ func TestDeleteSourceObject(t *testing.T) {
 	requireStatus(t, err, http.StatusNotFound)
 	requireSourceUnchanged(t, key)
 
-	wdelete(t, key) // erneutes Löschen ist erfolgreich
+	wdelete(t, key) // deleting again succeeds
 
-	data := []byte("wieder da")
+	data := []byte("back again")
 	wput(t, key, data)
 	got, err := wget(t, proxyClient(), key)
 	if err != nil || !bytes.Equal(got, data) {
-		t.Fatalf("nach erneutem PUT: %q %v", got, err)
+		t.Fatalf("after new PUT: %q %v", got, err)
 	}
 	requireSourceUnchanged(t, key)
 }
 
-// Löschen eines überschriebenen Quellobjekts darf nicht die Quellversion
-// wieder sichtbar machen.
+// Deleting an overwritten source object must not make the source version
+// visible again.
 func TestDeleteOverwrittenSourceObject(t *testing.T) {
-	key := "b/datei-03.bin"
-	wput(t, key, []byte("lokal"))
+	key := "b/file-03.bin"
+	wput(t, key, []byte("local"))
 	wdelete(t, key)
 	_, err := wget(t, proxyClient(), key)
 	requireCode(t, err, "NoSuchKey")
@@ -173,18 +173,18 @@ func TestDeleteOverwrittenSourceObject(t *testing.T) {
 }
 
 func TestDeleteLocalAndMissing(t *testing.T) {
-	wput(t, "lokal/weg.bin", []byte("kurzlebig"))
-	wdelete(t, "lokal/weg.bin")
-	_, err := wget(t, proxyClient(), "lokal/weg.bin")
+	wput(t, "local/gone.bin", []byte("short-lived"))
+	wdelete(t, "local/gone.bin")
+	_, err := wget(t, proxyClient(), "local/gone.bin")
 	requireCode(t, err, "NoSuchKey")
-	wdelete(t, "lokal/weg.bin")
-	wdelete(t, "gab/es/nie")
+	wdelete(t, "local/gone.bin")
+	wdelete(t, "never/existed")
 }
 
 func TestDeleteObjects(t *testing.T) {
 	ctx := context.Background()
-	wput(t, "batch/lokal.bin", []byte("x"))
-	keys := []string{"batch/lokal.bin", "c/sub/datei-00.bin", "c/sub/datei-01.bin", "batch/gibtsnicht"}
+	wput(t, "batch/local.bin", []byte("x"))
+	keys := []string{"batch/local.bin", "c/sub/file-00.bin", "c/sub/file-01.bin", "batch/missing"}
 	var objs []types.ObjectIdentifier
 	for _, k := range keys {
 		objs = append(objs, types.ObjectIdentifier{Key: aws.String(k)})
@@ -194,14 +194,14 @@ func TestDeleteObjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(out.Errors) != 0 || len(out.Deleted) != len(keys) {
-		t.Fatalf("erwartet %d gelöscht, 0 Fehler: %+v", len(keys), out)
+		t.Fatalf("expected %d deleted, 0 errors: %+v", len(keys), out)
 	}
 	for _, k := range keys {
 		_, err := wget(t, proxyClient(), k)
 		requireCode(t, err, "NoSuchKey")
 	}
-	requireSourceUnchanged(t, "c/sub/datei-00.bin")
-	requireSourceUnchanged(t, "c/sub/datei-01.bin")
+	requireSourceUnchanged(t, "c/sub/file-00.bin")
+	requireSourceUnchanged(t, "c/sub/file-01.bin")
 }
 
 func TestConditionalPut(t *testing.T) {
@@ -209,28 +209,28 @@ func TestConditionalPut(t *testing.T) {
 	c := proxyClient()
 	put := func(key string, ifMatch, ifNoneMatch *string) error {
 		_, err := c.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(wbucket), Key: aws.String(key),
-			Body: bytes.NewReader([]byte("bedingt")), IfMatch: ifMatch, IfNoneMatch: ifNoneMatch})
+			Body: bytes.NewReader([]byte("conditional")), IfMatch: ifMatch, IfNoneMatch: ifNoneMatch})
 		return err
 	}
-	// Objekt existiert in der Quelle -> If-None-Match: * schlägt fehl
-	requireCode(t, put("c/sub/datei-02.bin", nil, aws.String("*")), "PreconditionFailed")
-	// Neues Objekt -> erlaubt, danach nicht mehr
-	if err := put("bedingt/neu.bin", nil, aws.String("*")); err != nil {
+	// object exists in the source -> If-None-Match: * fails
+	requireCode(t, put("c/sub/file-02.bin", nil, aws.String("*")), "PreconditionFailed")
+	// new object -> allowed, afterwards no longer
+	if err := put("conditional/new.bin", nil, aws.String("*")); err != nil {
 		t.Fatal(err)
 	}
-	requireCode(t, put("bedingt/neu.bin", nil, aws.String("*")), "PreconditionFailed")
-	// If-Match mit ETag der Quellversion -> erlaubt
-	head, err := srcAdmin.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(wbucket), Key: aws.String("c/sub/datei-03.bin")})
+	requireCode(t, put("conditional/new.bin", nil, aws.String("*")), "PreconditionFailed")
+	// If-Match with the ETag of the source version -> allowed
+	head, err := srcAdmin.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(wbucket), Key: aws.String("c/sub/file-03.bin")})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := put("c/sub/datei-03.bin", head.ETag, nil); err != nil {
-		t.Fatalf("If-Match mit Quell-ETag: %v", err)
+	if err := put("c/sub/file-03.bin", head.ETag, nil); err != nil {
+		t.Fatalf("If-Match with source ETag: %v", err)
 	}
-	// Jetzt gilt der ETag der lokalen Version
-	requireCode(t, put("c/sub/datei-03.bin", head.ETag, nil), "PreconditionFailed")
-	requireSourceUnchanged(t, "c/sub/datei-02.bin")
-	requireSourceUnchanged(t, "c/sub/datei-03.bin")
+	// now the ETag of the local version applies
+	requireCode(t, put("c/sub/file-03.bin", head.ETag, nil), "PreconditionFailed")
+	requireSourceUnchanged(t, "c/sub/file-02.bin")
+	requireSourceUnchanged(t, "c/sub/file-03.bin")
 }
 
 func TestChecksums(t *testing.T) {
@@ -246,7 +246,7 @@ func TestChecksums(t *testing.T) {
 		t.Fatal(err)
 	}
 	if aws.ToString(out.ChecksumSHA256) != want {
-		t.Fatalf("PUT-Antwort: SHA256 %q, erwartet %q", aws.ToString(out.ChecksumSHA256), want)
+		t.Fatalf("PUT response: SHA256 %q, expected %q", aws.ToString(out.ChecksumSHA256), want)
 	}
 	g, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(wbucket), Key: aws.String("csum/sha256.bin"), ChecksumMode: types.ChecksumModeEnabled})
 	if err != nil {
@@ -254,20 +254,20 @@ func TestChecksums(t *testing.T) {
 	}
 	g.Body.Close()
 	if aws.ToString(g.ChecksumSHA256) != want {
-		t.Fatalf("GET: SHA256 %q, erwartet %q", aws.ToString(g.ChecksumSHA256), want)
+		t.Fatalf("GET: SHA256 %q, expected %q", aws.ToString(g.ChecksumSHA256), want)
 	}
 
-	// Falsche Checksumme wird abgelehnt, das Objekt entsteht nicht.
-	_, err = c.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(wbucket), Key: aws.String("csum/falsch.bin"),
+	// A wrong checksum is rejected, the object is not created.
+	_, err = c.PutObject(ctx, &s3.PutObjectInput{Bucket: aws.String(wbucket), Key: aws.String("csum/wrong.bin"),
 		Body: bytes.NewReader(data), ChecksumCRC32: aws.String("AAAAAA==")})
 	if err == nil {
-		t.Fatal("falsche Checksumme wurde akzeptiert")
+		t.Fatal("wrong checksum was accepted")
 	}
-	_, err = wget(t, c, "csum/falsch.bin")
+	_, err = wget(t, c, "csum/wrong.bin")
 	requireCode(t, err, "NoSuchKey")
 }
 
-// minio-go nutzt über http signierte Chunks (STREAMING-AWS4-HMAC-SHA256-PAYLOAD).
+// Over http minio-go uses signed chunks (STREAMING-AWS4-HMAC-SHA256-PAYLOAD).
 func TestSignedChunkedUpload(t *testing.T) {
 	ctx := context.Background()
 	mc, err := minio.New(proxyEndpoint[len("http://"):], &minio.Options{Creds: miniocreds.NewStaticV4(proxyAK, proxySK, ""), Region: "us-east-1"})
@@ -287,13 +287,13 @@ func TestSignedChunkedUpload(t *testing.T) {
 			}
 			got, err := wget(t, proxyClient(), key)
 			if err != nil || !bytes.Equal(got, data) {
-				t.Fatalf("Inhalt weicht ab (%d vs %d Bytes): %v", len(got), len(data), err)
+				t.Fatalf("content differs (%d vs %d bytes): %v", len(got), len(data), err)
 			}
 		})
 	}
-	// Falsches Secret wird auch bei minio-go abgelehnt.
-	bad, _ := minio.New(proxyEndpoint[len("http://"):], &minio.Options{Creds: miniocreds.NewStaticV4(proxyAK, "falsch", ""), Region: "us-east-1"})
-	if _, err := bad.PutObject(ctx, wbucket, "chunked/abgelehnt", bytes.NewReader([]byte("x")), 1, minio.PutObjectOptions{}); err == nil {
-		t.Fatal("falsches Secret wurde akzeptiert")
+	// A wrong secret is rejected with minio-go as well.
+	bad, _ := minio.New(proxyEndpoint[len("http://"):], &minio.Options{Creds: miniocreds.NewStaticV4(proxyAK, "wrong", ""), Region: "us-east-1"})
+	if _, err := bad.PutObject(ctx, wbucket, "chunked/rejected", bytes.NewReader([]byte("x")), 1, minio.PutObjectOptions{}); err == nil {
+		t.Fatal("wrong secret was accepted")
 	}
 }

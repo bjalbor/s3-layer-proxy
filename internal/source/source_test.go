@@ -34,20 +34,20 @@ func TestMapError(t *testing.T) {
 		{"NoSuchKey-Code", &smithy.GenericAPIError{Code: "NoSuchKey"}, s3err.ErrNoSuchKey, is(s3err.ErrNoSuchKey)},
 		{"NoSuchBucket-Code", &smithy.GenericAPIError{Code: "NoSuchBucket"}, s3err.ErrNoSuchKey, is(s3err.ErrNoSuchBucket)},
 		{"InvalidRange-Code", &smithy.GenericAPIError{Code: "InvalidRange"}, s3err.ErrNoSuchKey, is(s3err.ErrInvalidRange)},
-		{"HEAD 404 ohne Code (Objekt)", respErr(404, errors.New("not found")), s3err.ErrNoSuchKey, is(s3err.ErrNoSuchKey)},
-		{"HEAD 404 ohne Code (Bucket)", respErr(404, errors.New("not found")), s3err.ErrNoSuchBucket, is(s3err.ErrNoSuchBucket)},
+		{"HEAD 404 without code (object)", respErr(404, errors.New("not found")), s3err.ErrNoSuchKey, is(s3err.ErrNoSuchKey)},
+		{"HEAD 404 without code (bucket)", respErr(404, errors.New("not found")), s3err.ErrNoSuchBucket, is(s3err.ErrNoSuchBucket)},
 		{"304", respErr(304, errors.New("not modified")), s3err.ErrNoSuchKey, is(s3err.ErrNotModified)},
 		{"412", respErr(412, errors.New("precondition")), s3err.ErrNoSuchKey, is(s3err.ErrPreconditionFailed)},
 		{"416", respErr(416, errors.New("range")), s3err.ErrNoSuchKey, is(s3err.ErrInvalidRange)},
-		// AccessDenied der Quelle darf nicht als AccessDenied beim Client landen.
+		// AccessDenied from the source must not reach the client as AccessDenied.
 		{"403 AccessDenied", &smithy.GenericAPIError{Code: "AccessDenied"}, s3err.ErrNoSuchKey, internal},
 		{"500", respErr(500, errors.New("boom")), s3err.ErrNoSuchKey, internal},
-		{"Netzwerkfehler", errors.New("connection refused"), s3err.ErrNoSuchKey, internal},
+		{"network error", errors.New("connection refused"), s3err.ErrNoSuchKey, internal},
 		{"Guard", ErrWriteBlocked, s3err.ErrNoSuchKey, func(err error) bool { return errors.Is(err, ErrWriteBlocked) }},
 	}
 	for _, tc := range cases {
 		if got := mapError(tc.in, tc.notFound); !tc.ok(got) {
-			t.Errorf("%s: unerwartetes Ergebnis %v", tc.name, got)
+			t.Errorf("%s: unexpected result %v", tc.name, got)
 		}
 	}
 }

@@ -1,6 +1,6 @@
-// Package source kapselt den Zugriff auf die Quelle. Das Interface Reader bietet
-// bewusst ausschließlich lesende Operationen an; zusätzlich lässt der Guard auf
-// HTTP-Ebene nur GET und HEAD durch.
+// Package source encapsulates access to the source. The Reader interface
+// deliberately offers read operations only; in addition, the guard lets only
+// GET and HEAD through at the HTTP level.
 package source
 
 import (
@@ -19,15 +19,15 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/versity/versitygw/s3err"
 
-	"s3-layer-proxy/internal/config"
+	"github.com/bjalbor/s3-layer-proxy/internal/config"
 )
 
-// Reader ist der einzige Zugang zur Quelle. Er darf nie um schreibende
-// Operationen erweitert werden.
+// Reader is the only access to the source. It must never be extended with
+// write operations.
 //
-// Fehler werden auf s3err-Fehler abgebildet (NoSuchKey, NoSuchBucket,
-// InvalidRange, PreconditionFailed, NotModified); alle übrigen Fehler werden
-// gewrappt und landen beim Client als InternalError.
+// Errors are mapped to s3err errors (NoSuchKey, NoSuchBucket, InvalidRange,
+// PreconditionFailed, NotModified); all other errors are wrapped and reach
+// the client as InternalError.
 type Reader interface {
 	ListBuckets(ctx context.Context) ([]types.Bucket, error)
 	HeadBucket(ctx context.Context, bucket string) error
@@ -40,10 +40,10 @@ type client struct {
 	s3 *s3.Client
 }
 
-// NewTransport liefert den HTTP-Transport zur Quelle. Er begrenzt Verbindungs-
-// aufbau, TLS-Handshake und das Warten auf Antwort-Header, damit eine hängende
-// Quelle keine Requests endlos blockiert. Für den Body gibt es bewusst kein
-// Limit (große Objekte werden gestreamt).
+// NewTransport returns the HTTP transport to the source. It limits connection
+// setup, TLS handshake and waiting for response headers so that a hanging
+// source does not block requests forever. There is deliberately no limit for
+// the body (large objects are streamed).
 func NewTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext
@@ -53,7 +53,7 @@ func NewTransport() *http.Transport {
 	return t
 }
 
-// New erzeugt einen Reader. Alle HTTP-Requests laufen über guard.
+// New creates a Reader. All HTTP requests go through guard.
 func New(cfg config.Source, guard *Guard) Reader {
 	c := s3.New(s3.Options{
 		Region:       cfg.Region,
@@ -61,8 +61,8 @@ func New(cfg config.Source, guard *Guard) Reader {
 		UsePathStyle: cfg.PathStyle,
 		Credentials:  credentials.NewStaticCredentialsProvider(cfg.AccessKey, cfg.SecretKey, ""),
 		HTTPClient:   &http.Client{Transport: guard},
-		// Bei Range-Requests und Durchreichen keine eigene Checksummenprüfung
-		// erzwingen; die Integrität sichert der Client über ETag/Checksummen.
+		// Do not enforce our own checksum validation for range requests and
+		// pass-through; the client ensures integrity via ETag/checksums.
 		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
 		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
 	})
@@ -102,8 +102,8 @@ func (c *client) ListObjectsV2(ctx context.Context, in *s3.ListObjectsV2Input) (
 	return out, mapError(err, s3err.ErrNoSuchBucket)
 }
 
-// mapError bildet Fehler der Quelle auf s3err ab. notFound bestimmt, welcher
-// Fehler bei einem 404 ohne aussagekräftigen Code geliefert wird.
+// mapError maps errors of the source to s3err. notFound determines which
+// error is returned for a 404 without a meaningful code.
 func mapError(err error, notFound s3err.ErrorCode) error {
 	if err == nil {
 		return nil
@@ -136,5 +136,5 @@ func mapError(err error, notFound s3err.ErrorCode) error {
 			return s3err.GetAPIError(s3err.ErrInvalidRange)
 		}
 	}
-	return fmt.Errorf("quelle: %w", err)
+	return fmt.Errorf("source: %w", err)
 }

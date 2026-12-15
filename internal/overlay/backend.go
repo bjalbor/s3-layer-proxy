@@ -1,6 +1,6 @@
-// Package overlay implementiert das versitygw-Backend des S3 Layer Proxy:
-// Lesezugriffe werden aus dem lokalen Layer oder – falls dort nichts liegt –
-// aus der Quelle bedient; Schreibzugriffe landen ausschließlich im Layer.
+// Package overlay implements the versitygw backend of the S3 Layer Proxy:
+// reads are served from the local layer or – if nothing is there – from the
+// source; writes go exclusively to the layer.
 package overlay
 
 import (
@@ -15,12 +15,12 @@ import (
 	"github.com/versity/versitygw/s3err"
 	"github.com/versity/versitygw/s3response"
 
-	"s3-layer-proxy/internal/layer"
-	"s3-layer-proxy/internal/source"
+	"github.com/bjalbor/s3-layer-proxy/internal/layer"
+	"github.com/bjalbor/s3-layer-proxy/internal/source"
 )
 
-// Backend implementiert backend.Backend. Nicht unterstützte Operationen
-// liefern über BackendUnsupported NotImplemented.
+// Backend implements backend.Backend. Unsupported operations return
+// NotImplemented via BackendUnsupported.
 type Backend struct {
 	backend.BackendUnsupported
 	src     source.Reader
@@ -34,16 +34,16 @@ type Backend struct {
 
 var _ backend.Backend = (*Backend)(nil)
 
-// Options steuert das Backend.
+// Options control the backend.
 type Options struct {
-	// BucketCacheTTL: wie lange die Existenz eines Buckets gecacht wird (0 = kein Cache).
+	// BucketCacheTTL: how long the existence of a bucket is cached (0 = no cache).
 	BucketCacheTTL time.Duration
-	// MultipartMaxAge: Multipart-Uploads, die länger laufen, werden entfernt (0 = nie).
+	// MultipartMaxAge: multipart uploads pending longer than this are removed (0 = never).
 	MultipartMaxAge time.Duration
 }
 
-// New erzeugt das Overlay-Backend und startet ggf. das Aufräumen verwaister
-// Multipart-Uploads. Shutdown beendet es und schließt store.
+// New creates the overlay backend and, if configured, starts cleaning up
+// orphaned multipart uploads. Shutdown stops it and closes store.
 func New(src source.Reader, store *layer.Store, opts Options) *Backend {
 	b := &Backend{
 		src:     src,
@@ -59,14 +59,14 @@ func New(src source.Reader, store *layer.Store, opts Options) *Backend {
 
 func (b *Backend) String() string { return "s3-layer-proxy" }
 
-// Shutdown wird von versitygw beim Beenden aufgerufen.
+// Shutdown is called by versitygw on exit.
 func (b *Backend) Shutdown() {
 	close(b.stop)
 	<-b.done
 	_ = b.store.Close()
 }
 
-// cleanupLoop entfernt regelmäßig Multipart-Uploads, die älter als maxAge sind.
+// cleanupLoop periodically removes multipart uploads older than maxAge.
 func (b *Backend) cleanupLoop(maxAge time.Duration) {
 	defer close(b.done)
 	if maxAge <= 0 {
@@ -78,9 +78,9 @@ func (b *Backend) cleanupLoop(maxAge time.Duration) {
 	defer t.Stop()
 	for {
 		if n, err := b.store.CleanupUploads(time.Now().Add(-maxAge)); err != nil {
-			log.Printf("aufräumen verwaister multipart-uploads: %v", err)
+			log.Printf("cleaning up orphaned multipart uploads: %v", err)
 		} else if n > 0 {
-			log.Printf("%d verwaiste multipart-uploads entfernt", n)
+			log.Printf("removed %d orphaned multipart uploads", n)
 		}
 		select {
 		case <-b.stop:
@@ -90,7 +90,7 @@ func (b *Backend) cleanupLoop(maxAge time.Duration) {
 	}
 }
 
-// --- Buckets (1:1 aus der Quelle) ---
+// --- Buckets (1:1 from the source) ---
 
 func (b *Backend) ListBuckets(ctx context.Context, in s3response.ListBucketsInput) (s3response.ListAllMyBucketsResult, error) {
 	list, err := b.src.ListBuckets(ctx)
@@ -113,17 +113,17 @@ func (b *Backend) HeadBucket(ctx context.Context, in *s3.HeadBucketInput) (*s3.H
 	return &s3.HeadBucketOutput{}, nil
 }
 
-// GetBucketAcl wird von versitygw bei jedem Request auf einen Bucket aufgerufen
-// (auch vor Schreibzugriffen); damit ist die Bucket-Existenz in der Quelle für
-// alle Objektoperationen bereits geprüft. Eine leere ACL bedeutet: Owner ist
-// der Root-Account.
+// GetBucketAcl is called by versitygw on every request to a bucket (also
+// before writes); this already verifies that the bucket exists in the source
+// for all object operations. An empty ACL means: the owner is the root
+// account.
 func (b *Backend) GetBucketAcl(ctx context.Context, in *s3.GetBucketAclInput) ([]byte, error) {
 	return nil, b.buckets.check(ctx, aws.ToString(in.Bucket))
 }
 
-// --- Neutrale Bucket-Konfiguration ---
-// versitygw fragt diese bei Schreib-/Löschzugriffen ab und erwartet
-// "nicht konfiguriert"; BackendUnsupported würde mit 501 abbrechen.
+// --- Neutral bucket configuration ---
+// versitygw queries these on writes/deletes and expects "not configured";
+// BackendUnsupported would abort with 501.
 
 func (b *Backend) GetObjectLockConfiguration(context.Context, string) ([]byte, error) {
 	return nil, s3err.GetAPIError(s3err.ErrObjectLockConfigurationNotFound)

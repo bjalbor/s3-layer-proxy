@@ -11,7 +11,7 @@ import (
 	"github.com/versity/versitygw/s3err"
 )
 
-// fakeSource ist ein minimaler source.Reader für Unit-Tests.
+// fakeSource is a minimal source.Reader for unit tests.
 type fakeSource struct {
 	buckets   map[string]bool
 	headCalls int
@@ -30,13 +30,13 @@ func (f *fakeSource) HeadBucket(_ context.Context, b string) error {
 	return nil
 }
 func (f *fakeSource) HeadObject(context.Context, *s3.HeadObjectInput) (*s3.HeadObjectOutput, error) {
-	return nil, errors.New("nicht implementiert")
+	return nil, errors.New("not implemented")
 }
 func (f *fakeSource) GetObject(context.Context, *s3.GetObjectInput) (*s3.GetObjectOutput, error) {
-	return nil, errors.New("nicht implementiert")
+	return nil, errors.New("not implemented")
 }
 func (f *fakeSource) ListObjectsV2(context.Context, *s3.ListObjectsV2Input) (*s3.ListObjectsV2Output, error) {
-	return nil, errors.New("nicht implementiert")
+	return nil, errors.New("not implemented")
 }
 
 func TestBucketCache(t *testing.T) {
@@ -48,33 +48,33 @@ func TestBucketCache(t *testing.T) {
 
 	for i := 0; i < 3; i++ {
 		if err := c.check(ctx, "da"); err != nil {
-			t.Fatalf("Bucket sollte existieren: %v", err)
+			t.Fatalf("bucket should exist: %v", err)
 		}
-		if err := c.check(ctx, "weg"); !errors.Is(err, s3err.GetAPIError(s3err.ErrNoSuchBucket)) {
-			t.Fatalf("NoSuchBucket erwartet: %v", err)
+		if err := c.check(ctx, "gone"); !errors.Is(err, s3err.GetAPIError(s3err.ErrNoSuchBucket)) {
+			t.Fatalf("expected NoSuchBucket: %v", err)
 		}
 	}
 	if src.headCalls != 2 {
-		t.Errorf("erwartet 2 HEADs dank Cache, waren %d", src.headCalls)
+		t.Errorf("expected 2 HEADs thanks to the cache, got %d", src.headCalls)
 	}
 
-	now = now.Add(2 * time.Minute) // TTL abgelaufen
+	now = now.Add(2 * time.Minute) // TTL expired
 	_ = c.check(ctx, "da")
 	if src.headCalls != 3 {
-		t.Errorf("nach TTL-Ablauf erneuter HEAD erwartet, waren %d", src.headCalls)
+		t.Errorf("expected another HEAD after TTL expiry, got %d", src.headCalls)
 	}
 }
 
 func TestBucketCacheDoesNotCacheErrors(t *testing.T) {
 	ctx := context.Background()
-	src := &fakeSource{headErr: errors.New("quelle nicht erreichbar")}
+	src := &fakeSource{headErr: errors.New("source unreachable")}
 	c := newBucketCache(src, time.Minute)
 	for i := 0; i < 2; i++ {
 		if err := c.check(ctx, "x"); err == nil || errors.Is(err, s3err.GetAPIError(s3err.ErrNoSuchBucket)) {
-			t.Fatalf("Fehler der Quelle erwartet, bekommen %v", err)
+			t.Fatalf("expected the source error, got %v", err)
 		}
 	}
 	if src.headCalls != 2 {
-		t.Errorf("Fehler dürfen nicht gecacht werden; HEADs: %d", src.headCalls)
+		t.Errorf("errors must not be cached; HEADs: %d", src.headCalls)
 	}
 }

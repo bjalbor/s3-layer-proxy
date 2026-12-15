@@ -5,8 +5,8 @@ import (
 	"github.com/versity/versitygw/s3response"
 )
 
-// nonEmpty liefert nil für nil oder "". versitygw übergibt nicht gesetzte
-// Parameter teils als Zeiger auf "", die Quelle soll sie aber nicht sehen.
+// nonEmpty returns nil for nil or "". versitygw passes unset parameters
+// partly as pointers to "", but the source must not see them.
 func nonEmpty(s *string) *string {
 	if s == nil || *s == "" {
 		return nil

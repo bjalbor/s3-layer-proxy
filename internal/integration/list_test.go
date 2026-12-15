@@ -16,9 +16,9 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// Listing-Merge gegen eine Referenz: Dieselben Operationen werden über den
-// Proxy auf "merge" und direkt an SeaweedFS auf "soll-merge" ausgeführt.
-// Danach muss das Listing des Proxys dem der Referenz entsprechen.
+// Listing merge against a reference: the same operations are applied through
+// the proxy to "merge" and directly in SeaweedFS to "expected-merge".
+// Afterwards the proxy listing must match the reference listing.
 
 type op struct {
 	del  bool
@@ -42,7 +42,7 @@ func applyOps(t *testing.T, c *s3.Client, bucket string, ops []op) {
 	}
 }
 
-// fullListV2 sammelt alle Seiten als "key size etag" bzw. "prefix/".
+// fullListV2 collects all pages as "key size etag" or "prefix/".
 func fullListV2(t *testing.T, c *s3.Client, bucket, prefix, delim string, maxKeys int32) []string {
 	t.Helper()
 	var out []string
@@ -57,7 +57,7 @@ func fullListV2(t *testing.T, c *s3.Client, bucket, prefix, delim string, maxKey
 			t.Fatal(err)
 		}
 		if maxKeys > 0 && len(page.Contents)+len(page.CommonPrefixes) > int(maxKeys) {
-			t.Fatalf("Seite überschreitet MaxKeys %d", maxKeys)
+			t.Fatalf("page exceeds MaxKeys %d", maxKeys)
 		}
 		out = append(out, describe(page.Contents, page.CommonPrefixes)...)
 	}
@@ -86,12 +86,12 @@ func fullListV1(t *testing.T, c *s3.Client, bucket, prefix, delim string, maxKey
 			marker = aws.ToString(page.Contents[len(page.Contents)-1].Key)
 		}
 	}
-	t.Fatal("Pagination endet nicht")
+	t.Fatal("pagination does not end")
 	return nil
 }
 
-// describe bringt Objekte und CommonPrefixes einer Seite in die gemeinsame
-// S3-Sortierung (nach Key bzw. Prefix).
+// describe brings the objects and CommonPrefixes of a page into the common
+// S3 order (by key or prefix).
 func describe(objs []types.Object, prefixes []types.CommonPrefix) []string {
 	type entry struct{ name, text string }
 	var es []entry
@@ -109,15 +109,15 @@ func describe(objs []types.Object, prefixes []types.CommonPrefix) []string {
 	return out
 }
 
-// referenceList listet den Soll-Bucket und gleicht ihn an die AWS-Semantik an:
-// SeaweedFS entfernt leere "Ordner" erst verzögert und liefert sie bis dahin
-// als CommonPrefix, obwohl darunter kein Objekt mehr liegt. AWS (und der
-// Proxy) liefern solche Prefixe nicht.
+// referenceList lists the expected bucket and aligns it with AWS semantics:
+// SeaweedFS removes empty "folders" only after a delay and keeps returning
+// them as CommonPrefix although no object is left below. AWS (and the
+// proxy) do not return such prefixes.
 func referenceList(t *testing.T, prefix, delim string) []string {
 	t.Helper()
 	var out []string
 	for _, e := range fullListV2(t, srcAdmin, oracleBucket, prefix, delim, 0) {
-		if strings.Contains(e, " ") { // Objekt
+		if strings.Contains(e, " ") { // object
 			out = append(out, e)
 			continue
 		}
@@ -135,22 +135,22 @@ func referenceList(t *testing.T, prefix, delim string) []string {
 
 func TestListMergeAgainstReference(t *testing.T) {
 	ops := []op{
-		{key: "a/datei-01.bin", data: []byte("überschreibt Quelle")},
-		{key: "a/datei-99.bin", data: []byte("neu in bestehender Gruppe")},
-		{key: "neu/x/1.bin", data: []byte("neue Gruppe")},
-		{key: "neu/x/2.bin", data: []byte("neue Gruppe")},
-		{key: "aa.bin", data: []byte("zwischen a/ und b/")},
-		{key: "a.bin", data: []byte("vor a/")},
-		{key: "sonder/ß €.txt", data: []byte("sonderzeichen")},
-		{del: true, key: "b/datei-00.bin"},
+		{key: "a/file-01.bin", data: []byte("overwrites source")},
+		{key: "a/file-99.bin", data: []byte("new in existing group")},
+		{key: "new/x/1.bin", data: []byte("new group")},
+		{key: "new/x/2.bin", data: []byte("new group")},
+		{key: "aa.bin", data: []byte("between a/ and b/")},
+		{key: "a.bin", data: []byte("before a/")},
+		{key: "special/ß €.txt", data: []byte("special characters")},
+		{del: true, key: "b/file-00.bin"},
 		{del: true, key: "z-last.bin"},
-		{del: true, key: "gibt-es-nicht"},
-		{del: true, key: "a/datei-02.bin"},
-		{key: "a/datei-02.bin", data: []byte("wieder da")},
+		{del: true, key: "does-not-exist"},
+		{del: true, key: "a/file-02.bin"},
+		{key: "a/file-02.bin", data: []byte("back again")},
 	}
-	// Gruppe c/sub/ vollständig löschen -> darf auch als CommonPrefix verschwinden
+	// delete group c/sub/ completely -> must also disappear as CommonPrefix
 	for i := 0; i < 5; i++ {
-		ops = append(ops, op{del: true, key: fmt.Sprintf("c/sub/datei-%02d.bin", i)})
+		ops = append(ops, op{del: true, key: fmt.Sprintf("c/sub/file-%02d.bin", i)})
 	}
 	applyOps(t, proxyClient(), mbucket, ops)
 	applyOps(t, srcAdmin, oracleBucket, ops)
@@ -160,25 +160,25 @@ func TestListMergeAgainstReference(t *testing.T) {
 		maxKeys       int32
 	}{
 		{"", "", 0}, {"", "/", 0}, {"c/", "/", 0}, {"c/", "", 0}, {"a/", "", 0},
-		{"", "", 3}, {"", "/", 1}, {"", "/", 2}, {"a", "/", 2}, {"neu/", "/", 1}, {"sonder/", "", 1},
-		{"", "datei", 0}, {"gibtsnicht/", "/", 0},
+		{"", "", 3}, {"", "/", 1}, {"", "/", 2}, {"a", "/", 2}, {"new/", "/", 1}, {"special/", "", 1},
+		{"", "file", 0}, {"missing/", "/", 0},
 	}
 	for _, tc := range cases {
 		name := fmt.Sprintf("p=%q d=%q mk=%d", tc.prefix, tc.delim, tc.maxKeys)
 		want := referenceList(t, tc.prefix, tc.delim)
 		if got := fullListV2(t, proxyClient(), mbucket, tc.prefix, tc.delim, tc.maxKeys); !reflect.DeepEqual(got, want) {
-			t.Errorf("V2 %s:\nProxy:    %v\nReferenz: %v", name, got, want)
+			t.Errorf("V2 %s:\nproxy:     %v\nreference: %v", name, got, want)
 		}
 		if got := fullListV1(t, proxyClient(), mbucket, tc.prefix, tc.delim, tc.maxKeys); !reflect.DeepEqual(got, want) {
-			t.Errorf("V1 %s:\nProxy:    %v\nReferenz: %v", name, got, want)
+			t.Errorf("V1 %s:\nproxy:     %v\nreference: %v", name, got, want)
 		}
 	}
 
-	// Die Quelle ("merge") ist unverändert – geprüft in TestMain.
+	// The source ("merge") is unchanged – checked in TestMain.
 }
 
 func TestListInvalidContinuationToken(t *testing.T) {
 	_, err := proxyClient().ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{
-		Bucket: aws.String(mbucket), ContinuationToken: aws.String("ungültig")})
+		Bucket: aws.String(mbucket), ContinuationToken: aws.String("invalid")})
 	requireCode(t, err, "InvalidToken")
 }

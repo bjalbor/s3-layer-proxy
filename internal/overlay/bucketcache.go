@@ -8,12 +8,12 @@ import (
 
 	"github.com/versity/versitygw/s3err"
 
-	"s3-layer-proxy/internal/source"
+	"github.com/bjalbor/s3-layer-proxy/internal/source"
 )
 
-// bucketCache merkt sich kurzzeitig, ob ein Bucket in der Quelle existiert.
-// versitygw ruft GetBucketAcl bei jedem Request auf; ohne Cache würde jeder
-// Request einen zusätzlichen HEAD an die Quelle auslösen.
+// bucketCache briefly remembers whether a bucket exists in the source.
+// versitygw calls GetBucketAcl on every request; without the cache every
+// request would trigger an additional HEAD to the source.
 type bucketCache struct {
 	src source.Reader
 	ttl time.Duration
@@ -34,9 +34,9 @@ func newBucketCache(src source.Reader, ttl time.Duration) *bucketCache {
 
 var errNoSuchBucket = s3err.GetAPIError(s3err.ErrNoSuchBucket)
 
-// check liefert nil, wenn der Bucket existiert, sonst NoSuchBucket oder den
-// Fehler der Quelle. Nur eindeutige Antworten (existiert/existiert nicht)
-// werden gecacht.
+// check returns nil if the bucket exists, otherwise NoSuchBucket or the
+// error of the source. Only definite answers (exists/does not exist) are
+// cached.
 func (c *bucketCache) check(ctx context.Context, bucket string) error {
 	now := c.now()
 	c.mu.Lock()

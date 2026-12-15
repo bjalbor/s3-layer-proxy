@@ -21,12 +21,12 @@ import (
 	"github.com/versity/versitygw/s3err"
 	"github.com/versity/versitygw/s3response"
 
-	"s3-layer-proxy/internal/layer"
+	"github.com/bjalbor/s3-layer-proxy/internal/layer"
 )
 
-// Multipart-Uploads laufen vollständig im Layer.
+// Multipart uploads run entirely in the layer.
 
-const minPartSize = 5 << 20 // außer beim letzten Part
+const minPartSize = 5 << 20 // except for the last part
 
 var (
 	errNoSuchUpload = s3err.GetAPIError(s3err.ErrNoSuchUpload)
@@ -40,7 +40,7 @@ func (b *Backend) ValidateUploadID(id string) error {
 	return nil
 }
 
-// upload lädt einen Upload und prüft, dass er zu bucket/key gehört.
+// upload loads an upload and checks that it belongs to bucket/key.
 func (b *Backend) upload(id, bucket, key string) (layer.Upload, error) {
 	u, ok, err := b.store.GetUpload(id)
 	if err != nil {
@@ -71,7 +71,7 @@ func (b *Backend) CreateMultipartUpload(_ context.Context, in s3response.CreateM
 	if ctype != "" && algo == "" {
 		return s3response.InitiateMultipartUploadResult{}, s3err.GetAPIError(s3err.ErrInvalidRequest)
 	}
-	// CRC64NVME gibt es nur als FULL_OBJECT, SHA-Varianten nur als COMPOSITE.
+	// CRC64NVME exists only as FULL_OBJECT, the SHA variants only as COMPOSITE.
 	if algo == types.ChecksumAlgorithmCrc64nvme && ctype == types.ChecksumTypeComposite ||
 		strings.HasPrefix(string(algo), "SHA") && ctype == types.ChecksumTypeFullObject {
 		return s3response.InitiateMultipartUploadResult{}, s3err.GetAPIError(s3err.ErrInvalidRequest)
@@ -94,8 +94,8 @@ func (b *Backend) CreateMultipartUpload(_ context.Context, in s3response.CreateM
 	return s3response.InitiateMultipartUploadResult{Bucket: u.Bucket, Key: u.Key, UploadId: u.ID}, nil
 }
 
-// partChecksumAlgo bestimmt den Checksummen-Algorithmus eines Parts: Der
-// Algorithmus des Uploads ist verbindlich; ein abweichender Part wird abgelehnt.
+// partChecksumAlgo determines the checksum algorithm of a part: the
+// algorithm of the upload is binding; a deviating part is rejected.
 func partChecksumAlgo(u layer.Upload, partAlgo types.ChecksumAlgorithm) (types.ChecksumAlgorithm, error) {
 	uploadAlgo := types.ChecksumAlgorithm(u.Template.ChecksumAlgorithm)
 	partAlgo = types.ChecksumAlgorithm(strings.ToUpper(string(partAlgo)))
@@ -211,7 +211,7 @@ func (b *Backend) UploadPartCopy(ctx context.Context, in *s3.UploadPartCopyInput
 		return s3response.CopyPartResult{}, err
 	}
 	defer src.Body.Close()
-	// Der Bereich muss vollständig im Quellobjekt liegen (GET würde kürzen).
+	// The range must lie entirely within the source object (GET would truncate it).
 	if wantLen >= 0 && aws.ToInt64(src.ContentLength) != wantLen {
 		return s3response.CopyPartResult{}, s3err.GetAPIError(s3err.ErrInvalidRange)
 	}
@@ -314,7 +314,7 @@ func (b *Backend) CompleteMultipartUpload(ctx context.Context, in *s3.CompleteMu
 	algo := types.ChecksumAlgorithm(u.Template.ChecksumAlgorithm)
 	ctype := types.ChecksumType(u.Template.ChecksumType)
 
-	// Reihenfolge zuerst prüfen (wie AWS), dann die einzelnen Parts.
+	// check the order first (like AWS), then the individual parts.
 	for i := 1; i < len(parts); i++ {
 		if aws.ToInt32(parts[i].PartNumber) <= aws.ToInt32(parts[i-1].PartNumber) {
 			return none, "", s3err.GetAPIError(s3err.ErrInvalidPartOrder)
@@ -351,8 +351,8 @@ func (b *Backend) CompleteMultipartUpload(ctx context.Context, in *s3.CompleteMu
 		sizes = append(sizes, p.Size)
 	}
 
-	// Checksumme des Objekts: FULL_OBJECT wird beim Zusammenfügen über die
-	// Daten berechnet (Default CRC64NVME, wie AWS), COMPOSITE aus den Parts.
+	// Checksum of the object: FULL_OBJECT is computed over the data while
+	// concatenating (default CRC64NVME, like AWS), COMPOSITE from the parts.
 	if algo == "" {
 		algo, ctype = types.ChecksumAlgorithmCrc64nvme, types.ChecksumTypeFullObject
 	}
@@ -432,8 +432,8 @@ func completedPartChecksum(cp types.CompletedPart, algo types.ChecksumAlgorithm)
 	return ""
 }
 
-// completeObjectChecksum liefert eine im Complete-Request mitgeschickte
-// Checksumme des Gesamtobjekts (nur bei FULL_OBJECT sinnvoll).
+// completeObjectChecksum returns a checksum of the whole object sent with the
+// complete request (only meaningful for FULL_OBJECT).
 func completeObjectChecksum(in *s3.CompleteMultipartUploadInput, algo types.ChecksumAlgorithm) string {
 	switch algo {
 	case types.ChecksumAlgorithmCrc32:
@@ -462,8 +462,8 @@ func (b *Backend) ListMultipartUploads(_ context.Context, in *s3.ListMultipartUp
 		Bucket: bucket, Prefix: prefix, Delimiter: delim, KeyMarker: keyMarker,
 		UploadIDMarker: idMarker, MaxUploads: maxUploads,
 	}
-	// Bei gesetztem UploadIdMarker beginnt die Liste nach diesem Upload des
-	// KeyMarker-Keys, sonst nach allen Uploads des KeyMarker-Keys.
+	// With UploadIdMarker set the list starts after this upload of the
+	// KeyMarker key, otherwise after all uploads of the KeyMarker key.
 	pastMarker := idMarker == ""
 	seenPrefix := map[string]bool{}
 	count := 0

@@ -12,23 +12,22 @@ import (
 	"github.com/versity/versitygw/s3err"
 	"github.com/versity/versitygw/s3response"
 
-	"s3-layer-proxy/internal/layer"
+	"github.com/bjalbor/s3-layer-proxy/internal/layer"
 )
 
-// Listing-Merge
+// Listing merge
 //
-// Zwei sortierte Ströme werden zusammengeführt: die Quelle (ListObjectsV2 mit
-// Prefix/Delimiter, seitenweise) und der Layer (Scan, lokal nach Delimiter
-// gruppiert). Bei gleichem Namen gewinnt der Layer: live → lokales Objekt,
-// Tombstone → ausgeblendet. Ein CommonPrefix der Quelle, unter dem der Layer
-// nur Tombstones hat, wird per Zusatz-Listing geprüft (sourceGroupVisible).
+// Two sorted streams are merged: the source (ListObjectsV2 with
+// prefix/delimiter, page by page) and the layer (Scan, grouped by delimiter
+// locally). On equal names the layer wins: live → local object,
+// tombstone → hidden. A CommonPrefix of the source under which the layer has
+// only tombstones is checked with an additional listing (sourceGroupVisible).
 //
-// Pagination: Der zuletzt gelieferte Name (Key oder CommonPrefix) ist die
-// Untergrenze ("bound") der nächsten Seite. Bei der Quelle wird er als
-// StartAfter übergeben; Einträge mit Name <= bound werden auf beiden Seiten
-// verworfen. Das funktioniert auch nach einem CommonPrefix, weil dessen Name
-// kleiner ist als jeder Key darunter und eine erneut gelieferte Gruppe
-// verworfen wird.
+// Pagination: the last returned name (key or CommonPrefix) is the lower
+// bound ("bound") of the next page. It is passed to the source as
+// StartAfter; entries with name <= bound are dropped on both sides. This also
+// works after a CommonPrefix, because its name is smaller than every key
+// below it and a group returned again is dropped.
 
 const (
 	maxListKeys    = 1000
@@ -126,7 +125,7 @@ func decodeToken(tok string) (string, error) {
 	return strings.TrimPrefix(string(raw), tokenPrefix), nil
 }
 
-// list führt den Merge für eine Seite aus.
+// list performs the merge for one page.
 func (b *Backend) list(ctx context.Context, p listParams) (listResult, error) {
 	var r listResult
 	if p.maxKeys == 0 {
@@ -158,15 +157,15 @@ func (b *Backend) list(ctx context.Context, p listParams) (listResult, error) {
 			if l.prefix && l.liveAny || !l.prefix && l.entry.State == layer.Live {
 				emit = l
 			}
-		default: // gleicher Name
+		default: // equal name
 			src.next()
 			loc.next()
 			switch {
 			case l.prefix && l.liveAny:
 				emit = l
 			case l.prefix:
-				// Nur Tombstones unter dieser Gruppe: sichtbar, wenn die Quelle
-				// mindestens einen nicht verdeckten Key darunter hat.
+				// only tombstones in this group: visible if the source has at
+				// least one key below it that is not hidden.
 				if l.name <= p.bound {
 					continue
 				}
@@ -197,8 +196,8 @@ func (b *Backend) list(ctx context.Context, p listParams) (listResult, error) {
 	}
 }
 
-// sourceGroupVisible prüft, ob die Quelle unter prefix mindestens einen Key
-// hat, der im Layer nicht durch einen Tombstone verdeckt ist.
+// sourceGroupVisible checks whether the source has at least one key below
+// prefix that is not hidden by a tombstone in the layer.
 func (b *Backend) sourceGroupVisible(ctx context.Context, bucket, prefix string) (bool, error) {
 	var token *string
 	for {
@@ -223,15 +222,15 @@ func (b *Backend) sourceGroupVisible(ctx context.Context, bucket, prefix string)
 	}
 }
 
-// listItem ist ein Eintrag aus Quelle oder Layer.
+// listItem is an entry from the source or the layer.
 type listItem struct {
 	name   string
 	prefix bool
 
-	src   *types.Object // Objekt aus der Quelle
-	entry layer.Entry   // Objekt aus dem Layer (src == nil, !prefix)
+	src   *types.Object // object from the source
+	entry layer.Entry   // object from the layer (src == nil, !prefix)
 
-	liveAny bool // Gruppe im Layer: mindestens ein Live-Eintrag
+	liveAny bool // group in the layer: at least one live entry
 }
 
 func (it *listItem) object() s3response.Object {
@@ -249,7 +248,7 @@ func (it *listItem) object() s3response.Object {
 	return o
 }
 
-// sourceIter liefert die Einträge der Quelle (Keys und CommonPrefixes) sortiert.
+// sourceIter returns the entries of the source (keys and CommonPrefixes) in order.
 type sourceIter struct {
 	ctx      context.Context
 	b        *Backend
@@ -307,14 +306,14 @@ func (it *sourceIter) fetch() error {
 	return nil
 }
 
-// localIter liefert die Einträge des Layers sortiert und – bei gesetztem
-// Delimiter – zu Gruppen zusammengefasst.
+// localIter returns the entries of the layer in order and – if a delimiter
+// is set – combined into groups.
 type localIter struct {
 	store *layer.Store
 	p     listParams
 
 	raw     []layer.KeyEntry
-	after   string // letzter gescannter Key
+	after   string // last scanned key
 	started bool
 	done    bool
 	head    *listItem

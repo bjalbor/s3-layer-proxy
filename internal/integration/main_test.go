@@ -1,10 +1,10 @@
 //go:build integration
 
-// Integrationstests: SeaweedFS (testcontainers) als Quelle, Proxy im Testprozess.
-// Aufruf: go test -tags integration ./internal/integration/...
+// Integration tests: SeaweedFS (testcontainers) as source, proxy inside the test process.
+// Run: go test -tags integration ./internal/integration/...
 //
-// Nach allen Tests wird geprüft, dass die Quelle unverändert ist (Keys und
-// SHA-256 aller Objekte) und kein schreibender Request am Guard ankam.
+// After all tests it is verified that the source is unchanged (keys and
+// SHA-256 of all objects) and that no write request reached the guard.
 package integration
 
 import (
@@ -30,30 +30,30 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
 
-	"s3-layer-proxy/internal/config"
-	"s3-layer-proxy/internal/server"
+	"github.com/bjalbor/s3-layer-proxy/internal/config"
+	"github.com/bjalbor/s3-layer-proxy/internal/server"
 )
 
 const (
 	seaweedImage = "chrislusf/seaweedfs:4.54"
-	srcAK        = "quelleadmin"
-	srcSK        = "quellesecret"
+	srcAK        = "sourceadmin"
+	srcSK        = "sourcesecret"
 	proxyAK      = "proxyaccess"
 	proxySK      = "proxysecret"
-	bucket       = "quelle"        // nur lesend über den Proxy genutzt
-	wbucket      = "ueberlagerung" // für Schreibtests
-	mbucket      = "merge"         // Listing-Merge über den Proxy
-	oraclePrefix = "soll-"
-	oracleBucket = oraclePrefix + mbucket // Referenz: gleiche Operationen direkt an SeaweedFS
+	bucket       = "source"  // only read through the proxy
+	wbucket      = "overlay" // for write tests
+	mbucket      = "merge"   // listing merge through the proxy
+	oraclePrefix = "expected-"
+	oracleBucket = oraclePrefix + mbucket // reference: same operations applied directly in SeaweedFS
 )
 
 var (
 	sourceEndpoint string
 	proxyEndpoint  string
 	proxy          *server.Server
-	srcAdmin       *s3.Client        // direkter Zugriff auf die Quelle (nur Befüllen/Prüfen)
-	seeded         map[string][]byte // Inhalt von "quelle"
-	wseeded        map[string][]byte // Inhalt von "ueberlagerung"
+	srcAdmin       *s3.Client        // direct access to the source (seeding/verification only)
+	seeded         map[string][]byte // content of "source"
+	wseeded        map[string][]byte // content of "overlay"
 )
 
 func newClient(endpoint, ak, sk string) *s3.Client {
@@ -65,7 +65,7 @@ func newClient(endpoint, ak, sk string) *s3.Client {
 	})
 }
 
-// proxyClient liefert einen Client gegen den Proxy mit gültigen Zugangsdaten.
+// proxyClient returns a client for the proxy with valid credentials.
 func proxyClient() *s3.Client { return newClient(proxyEndpoint, proxyAK, proxySK) }
 
 func randBytes(n int) []byte {
@@ -93,7 +93,7 @@ func run(m *testing.M) int {
 		Started: true,
 	})
 	if err != nil {
-		log.Printf("SeaweedFS-Start fehlgeschlagen: %v", err)
+		log.Printf("starting SeaweedFS failed: %v", err)
 		return 1
 	}
 	defer func() { _ = c.Terminate(ctx) }()
@@ -104,57 +104,57 @@ func run(m *testing.M) int {
 	srcAdmin = newClient(sourceEndpoint, srcAK, srcSK)
 
 	if err := seed(ctx); err != nil {
-		log.Printf("Befüllen der Quelle fehlgeschlagen: %v", err)
+		log.Printf("seeding the source failed: %v", err)
 		return 1
 	}
 	before, err := snapshotSource(ctx)
 	if err != nil {
-		log.Printf("Snapshot der Quelle fehlgeschlagen: %v", err)
+		log.Printf("snapshot of the source failed: %v", err)
 		return 1
 	}
 
 	stop, err := startProxy()
 	if err != nil {
-		log.Printf("Proxy-Start fehlgeschlagen: %v", err)
+		log.Printf("starting the proxy failed: %v", err)
 		return 1
 	}
 	code := m.Run()
 	stop()
 
-	// Grundregel: Die Quelle wurde nicht verändert.
+	// Ground rule: the source has not been modified.
 	after, err := snapshotSource(ctx)
 	if err != nil {
-		log.Printf("Snapshot der Quelle nach den Tests fehlgeschlagen: %v", err)
+		log.Printf("snapshot of the source after the tests failed: %v", err)
 		return 1
 	}
 	if diff := compareSnapshots(before, after); diff != "" {
-		log.Printf("FEHLER: Quelle wurde verändert:\n%s", diff)
+		log.Printf("ERROR: source was modified:\n%s", diff)
 		code = 1
 	} else {
-		log.Printf("Quelle unverändert (%d Objekte geprüft)", len(after))
+		log.Printf("source unchanged (%d objects checked)", len(after))
 	}
 	if blockedSum != 0 {
-		log.Printf("FEHLER: %d schreibende Requests an die Quelle wurden blockiert", blockedSum)
+		log.Printf("ERROR: %d write requests to the source were blocked", blockedSum)
 		code = 1
 	} else {
-		log.Printf("Guard: %d lesende, 0 schreibende Requests an die Quelle", allowedSum)
+		log.Printf("guard: %d read, 0 write requests to the source", allowedSum)
 	}
 	return code
 }
 
-// seed legt die Buckets an und befüllt sie direkt (nicht über den Proxy) mit
-// zufälligen Testdaten in einer festen Key-Struktur. "quelle" wird über den
-// Proxy nur gelesen, "ueberlagerung" für die Schreibtests genutzt.
+// seed creates the buckets and fills them directly (not through the proxy) with
+// random test data in a fixed key layout. "source" is only read through the
+// proxy, "overlay" is used for the write tests.
 func seed(ctx context.Context) error {
 	var err error
-	for i := 0; i < 30; i++ { // SeaweedFS braucht nach dem Port-Öffnen noch etwas
+	for i := 0; i < 30; i++ { // SeaweedFS needs a moment after opening the port
 		if _, err = srcAdmin.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bucket)}); err == nil {
 			break
 		}
 		time.Sleep(time.Second)
 	}
 	if err != nil {
-		return fmt.Errorf("bucket anlegen: %w", err)
+		return fmt.Errorf("create bucket: %w", err)
 	}
 	if seeded, err = seedBucket(ctx, bucket, nil); err != nil {
 		return err
@@ -162,7 +162,7 @@ func seed(ctx context.Context) error {
 	if wseeded, err = seedBucket(ctx, wbucket, nil); err != nil {
 		return err
 	}
-	// Merge-Bucket und Soll-Bucket mit identischem Inhalt (siehe list_test.go).
+	// merge bucket and expected bucket with identical content (see list_test.go).
 	mseeded, err := seedBucket(ctx, mbucket, nil)
 	if err != nil {
 		return err
@@ -171,33 +171,33 @@ func seed(ctx context.Context) error {
 	return err
 }
 
-// seedBucket legt bucket an (falls nötig) und befüllt ihn. Mit data == nil
-// werden zufällige Testdaten erzeugt, sonst wird data geschrieben.
+// seedBucket creates bucket (if needed) and fills it. With data == nil
+// random test data is generated, otherwise data is written.
 func seedBucket(ctx context.Context, bucket string, data map[string][]byte) (map[string][]byte, error) {
 	if _, err := srcAdmin.HeadBucket(ctx, &s3.HeadBucketInput{Bucket: aws.String(bucket)}); err != nil {
 		if _, err := srcAdmin.CreateBucket(ctx, &s3.CreateBucketInput{Bucket: aws.String(bucket)}); err != nil {
-			return nil, fmt.Errorf("bucket %s anlegen: %w", bucket, err)
+			return nil, fmt.Errorf("create bucket %s: %w", bucket, err)
 		}
 	}
 	if data != nil {
 		return data, putAll(ctx, bucket, data)
 	}
 	seeded := map[string][]byte{}
-	keys := []string{"root.txt", "z-last.bin", "leer.bin"}
+	keys := []string{"root.txt", "z-last.bin", "empty.bin"}
 	for _, dir := range []string{"a", "b", "c/sub"} {
 		for i := 0; i < 5; i++ {
-			keys = append(keys, fmt.Sprintf("%s/datei-%02d.bin", dir, i))
+			keys = append(keys, fmt.Sprintf("%s/file-%02d.bin", dir, i))
 		}
 	}
-	keys = append(keys, "sonder/ä ö ü+&=?.txt")
+	keys = append(keys, "special/ä ö ü+&=?.txt")
 	for _, k := range keys {
 		size := 1024 + int(randBytes(1)[0])*97
-		if k == "leer.bin" {
+		if k == "empty.bin" {
 			size = 0
 		}
 		seeded[k] = randBytes(size)
 	}
-	seeded["gross/12mib.bin"] = randBytes(12 << 20)
+	seeded["large/12mib.bin"] = randBytes(12 << 20)
 	return seeded, putAll(ctx, bucket, seeded)
 }
 
@@ -206,7 +206,7 @@ func putAll(ctx context.Context, bucket string, objects map[string][]byte) error
 		in := &s3.PutObjectInput{Bucket: aws.String(bucket), Key: aws.String(k), Body: bytes.NewReader(data)}
 		if k == "root.txt" {
 			in.ContentType = aws.String("text/plain")
-			in.Metadata = map[string]string{"herkunft": "quelle"}
+			in.Metadata = map[string]string{"origin": "source"}
 		}
 		if _, err := srcAdmin.PutObject(ctx, in); err != nil {
 			return fmt.Errorf("put %s/%s: %w", bucket, k, err)
@@ -215,7 +215,7 @@ func putAll(ctx context.Context, bucket string, objects map[string][]byte) error
 	return nil
 }
 
-// snapshotSource liefert Key -> SHA-256 aller Objekte aller Buckets der Quelle.
+// snapshotSource returns key -> SHA-256 for all objects in all buckets of the source.
 func snapshotSource(ctx context.Context) (map[string]string, error) {
 	snap := map[string]string{}
 	bl, err := srcAdmin.ListBuckets(ctx, &s3.ListBucketsInput{})
@@ -223,8 +223,8 @@ func snapshotSource(ctx context.Context) (map[string]string, error) {
 		return nil, err
 	}
 	for _, b := range bl.Buckets {
-		// Soll-Buckets verändert der Test selbst direkt an der Quelle; der Proxy
-		// greift nie auf sie zu (Schreibversuche des Proxys erfasst zusätzlich der Guard).
+		// expected buckets are modified by the tests directly in the source; the proxy
+		// never accesses them (write attempts by the proxy are also caught by the guard).
 		if strings.HasPrefix(aws.ToString(b.Name), oraclePrefix) {
 			continue
 		}
@@ -256,14 +256,14 @@ func compareSnapshots(before, after map[string]string) string {
 	var diffs []string
 	for k, v := range before {
 		if w, ok := after[k]; !ok {
-			diffs = append(diffs, "fehlt: "+k)
+			diffs = append(diffs, "missing: "+k)
 		} else if v != w {
-			diffs = append(diffs, "geändert: "+k)
+			diffs = append(diffs, "changed: "+k)
 		}
 	}
 	for k := range after {
 		if _, ok := before[k]; !ok {
-			diffs = append(diffs, "neu: "+k)
+			diffs = append(diffs, "new: "+k)
 		}
 	}
 	sort.Strings(diffs)
@@ -283,13 +283,13 @@ func freePort() (int, error) {
 	return l.Addr().(*net.TCPAddr).Port, nil
 }
 
-// Laufender Proxy im Testprozess; restartProxy startet ihn mit gleichem Port
-// und Datenverzeichnis neu (embedgw erlaubt nur eine Instanz gleichzeitig).
+// Running proxy inside the test process; restartProxy restarts it with the same
+// port and data directory (embedgw allows only one instance at a time).
 var (
 	proxyCfg    config.Config
 	proxyCancel context.CancelFunc
 	proxyDone   chan error
-	blockedSum  int64 // blockierte Requests früherer Instanzen
+	blockedSum  int64 // blocked requests of earlier instances
 	allowedSum  int64
 )
 
@@ -342,7 +342,7 @@ func runProxy() error {
 		select {
 		case err := <-done:
 			cancel()
-			return fmt.Errorf("proxy beendet: %w", err)
+			return fmt.Errorf("proxy exited: %w", err)
 		default:
 		}
 		resp, err := http.Get(proxyEndpoint + server.HealthPath)
@@ -355,7 +355,7 @@ func runProxy() error {
 		time.Sleep(100 * time.Millisecond)
 	}
 	cancel()
-	return fmt.Errorf("proxy nicht rechtzeitig bereit")
+	return fmt.Errorf("proxy not ready in time")
 }
 
 func stopProxy() {
@@ -365,7 +365,7 @@ func stopProxy() {
 	allowedSum += proxy.Guard.Allowed()
 }
 
-// restartProxy beendet den Proxy und startet ihn mit demselben Datenverzeichnis neu.
+// restartProxy stops the proxy and starts it again with the same data directory.
 func restartProxy() error {
 	stopProxy()
 	return runProxy()

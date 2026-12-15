@@ -1,0 +1,159 @@
+#
+# CI for s3-layer-proxy
+#
+#   push develop           -> checks, image :develop
+#   push main              -> checks only
+#   tag V<x.y.z>.rc.<n>    -> checks, image :<x.y.z>-rc.<n>, GitHub pre-release
+#   tag V<x.y.z>           -> checks, image :<x.y.z> and :latest, GitHub release
+#
+# Release tags are only built if the tagged commit is on main and
+# CHANGELOG.md contains a section "## [<version>]".
+#
+name: CI
+
+on:
+  push:
+    branches: [develop, main]
+    tags: ["V*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            echo "Not gofmt-formatted:"; echo "$out"; exit 1
+          fi
+
+      - name: go vet
+        run: |
+          go vet ./...
+          go vet -tags integration ./...
+
+      - name: Unit tests
+        run: go test -race -count=1 ./...
+
+      - name: Integration tests
+        run: go test -tags integration -count=1 ./internal/integration/...
+
+  build:
+    needs: check
+    if: github.ref == 'refs/heads/develop' || startsWith(github.ref, 'refs/tags/V')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Determine version and image tags
+        id: version
+        run: |
+          prerelease=false
+          if [ "$GITHUB_REF_TYPE" = branch ]; then
+            version=develop
+            tags="$IMAGE:develop"
+          else
+            if [[ "$GITHUB_REF_NAME" =~ ^V([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              version="${BASH_REMATCH[1]}"
+              tags="$IMAGE:$version,$IMAGE:latest"
+            elif [[ "$GITHUB_REF_NAME" =~ ^V([0-9]+\.[0-9]+\.[0-9]+)\.rc\.([0-9]+)$ ]]; then
+              version="${BASH_REMATCH[1]}-rc.${BASH_REMATCH[2]}"
+              tags="$IMAGE:$version"
+              prerelease=true
+            else
+              echo "::error::Tag $GITHUB_REF_NAME does not match V<x.y.z> or V<x.y.z>.rc.<n>"
+              exit 1
+            fi
+            git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Tag $GITHUB_REF_NAME is not on main, no release"
+              exit 1
+            fi
+            if ! grep -q "^## \[$version\]" CHANGELOG.md; then
+              echo "::error::CHANGELOG.md has no section \"## [$version]\""
+              exit 1
+            fi
+          fi
+          {
+            echo "version=$version"
+            echo "tags=$tags"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          echo "Version $version, tags: $tags"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          provenance: false
+          tags: ${{ steps.version.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=s3-layer-proxy
+            org.opencontainers.image.description=S3 proxy with a local write layer in front of a read-only source
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/V')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PRERELEASE: ${{ needs.build.outputs.prerelease }}
+        run: |
+          # section of CHANGELOG.md for this version (without its heading)
+          awk -v v="## [$VERSION]" '
+            index($0, v) == 1 { on = 1; next }
+            on && /^## \[/    { exit }
+            on                { print }
+          ' CHANGELOG.md > notes.md
+          {
+            echo
+            echo "Image: \`$IMAGE:$VERSION\`"
+          } >> notes.md
+          flags=""
+          if [ "$PRERELEASE" = true ]; then flags="--prerelease"; fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$VERSION" --notes-file notes.md $flags

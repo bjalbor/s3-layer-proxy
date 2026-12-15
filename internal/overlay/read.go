@@ -13,7 +13,7 @@ import (
 	"github.com/versity/versitygw/backend"
 	"github.com/versity/versitygw/s3err"
 
-	"s3-layer-proxy/internal/layer"
+	"github.com/bjalbor/s3-layer-proxy/internal/layer"
 )
 
 var (
@@ -21,7 +21,7 @@ var (
 	errNotModified = s3err.GetAPIError(s3err.ErrNotModified)
 )
 
-// Auflösung beim Lesen: Layer (live → Layer, Tombstone → NoSuchKey), sonst Quelle.
+// Resolution on read: layer (live → layer, tombstone → NoSuchKey), otherwise source.
 
 func (b *Backend) HeadObject(ctx context.Context, in *s3.HeadObjectInput) (*s3.HeadObjectOutput, error) {
 	e, ok, err := b.store.Get(aws.ToString(in.Bucket), aws.ToString(in.Key))
@@ -123,8 +123,8 @@ func (b *Backend) getFromSource(ctx context.Context, in *s3.GetObjectInput) (*s3
 		ChecksumMode:      in.ChecksumMode,
 	})
 	if errors.Is(err, errNotModified) {
-		// Ein 304 wiederholt die beschreibenden Header des Objekts; versitygw
-		// setzt sie nur, wenn neben dem Fehler ein Output geliefert wird.
+		// A 304 repeats the descriptive headers of the object; versitygw
+		// sets them only if an output is returned along with the error.
 		head, herr := b.src.HeadObject(ctx, &s3.HeadObjectInput{Bucket: in.Bucket, Key: in.Key})
 		if herr != nil {
 			return nil, err
@@ -137,10 +137,10 @@ func (b *Backend) getFromSource(ctx context.Context, in *s3.GetObjectInput) (*s3
 	return out, err
 }
 
-// GetObjectTagging: Tags werden nicht unterstützt (für Nextcloud nicht
-// notwendig, siehe CLAUDE.md); für existierende Objekte wird eine leere
-// Tag-Liste geliefert. Die aws cli fragt die Tags vor Multipart-Kopien
-// (ab 8 MiB) und bei "s3 mv" ab und bricht ohne Antwort ab.
+// GetObjectTagging: tags are not supported (not needed for Nextcloud, see
+// CLAUDE.md); for existing objects an empty tag set is returned. The aws cli
+// queries the tags before multipart copies (from 8 MiB) and on "s3 mv" and
+// aborts without an answer.
 func (b *Backend) GetObjectTagging(ctx context.Context, bucket, key, versionID string) (map[string]string, error) {
 	if versionID != "" {
 		return nil, s3err.GetAPIError(s3err.ErrNotImplemented)
@@ -151,9 +151,9 @@ func (b *Backend) GetObjectTagging(ctx context.Context, bucket, key, versionID s
 	return map[string]string{}, nil
 }
 
-// localRange bestimmt den zu liefernden Ausschnitt eines Layer-Objekts aus
-// Range-Header oder partNumber (bei Objekten aus Multipart-Uploads der
-// jeweilige Part, sonst ist nur Part 1 = ganzes Objekt gültig).
+// localRange determines the section of a layer object to return from the
+// Range header or partNumber (for objects from multipart uploads the
+// respective part, otherwise only part 1 = whole object is valid).
 func localRange(e layer.Entry, rng string, partNumber *int32) (start, length int64, ranged bool, err error) {
 	if partNumber == nil || *partNumber <= 0 {
 		return backend.ParseObjectRange(e.Size, rng)
@@ -184,7 +184,7 @@ func partsCount(e layer.Entry, partNumber *int32) *int32 {
 	return aws.Int32(int32(len(e.PartSizes)))
 }
 
-// sectionReadCloser liest einen Ausschnitt und schließt die Datei.
+// sectionReadCloser reads a section and closes the file.
 type sectionReadCloser struct {
 	*io.SectionReader
 	f *os.File

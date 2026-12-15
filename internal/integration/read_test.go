@@ -31,7 +31,7 @@ func requireCode(t *testing.T, err error, code string) {
 	t.Helper()
 	var ae smithy.APIError
 	if !errors.As(err, &ae) || ae.ErrorCode() != code {
-		t.Fatalf("Fehlercode %q erwartet, bekommen: %v", code, err)
+		t.Fatalf("expected error code %q, got: %v", code, err)
 	}
 }
 
@@ -39,17 +39,17 @@ func requireStatus(t *testing.T, err error, status int) {
 	t.Helper()
 	var re *awshttp.ResponseError
 	if !errors.As(err, &re) || re.HTTPStatusCode() != status {
-		t.Fatalf("HTTP-Status %d erwartet, bekommen: %v", status, err)
+		t.Fatalf("expected HTTP status %d, got: %v", status, err)
 	}
 }
 
 func TestAuthRejected(t *testing.T) {
 	ctx := context.Background()
-	_, err := newClient(proxyEndpoint, proxyAK, "falsch").ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket)})
+	_, err := newClient(proxyEndpoint, proxyAK, "wrong").ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket)})
 	requireCode(t, err, "SignatureDoesNotMatch")
-	_, err = newClient(proxyEndpoint, "unbekannt", proxySK).ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket)})
+	_, err = newClient(proxyEndpoint, "unknown", proxySK).ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket)})
 	requireCode(t, err, "InvalidAccessKeyId")
-	// Die Zugangsdaten der Quelle gelten am Proxy nicht.
+	// The source credentials are not valid at the proxy.
 	_, err = newClient(proxyEndpoint, srcAK, srcSK).ListObjectsV2(ctx, &s3.ListObjectsV2Input{Bucket: aws.String(bucket)})
 	requireCode(t, err, "InvalidAccessKeyId")
 }
@@ -64,10 +64,10 @@ func TestListBuckets(t *testing.T) {
 			return
 		}
 	}
-	t.Fatalf("Bucket %q fehlt in %v", bucket, out.Buckets)
+	t.Fatalf("bucket %q missing in %v", bucket, out.Buckets)
 }
 
-// Szenario: Datei existiert nur in der Quelle -> wird aus der Quelle geliefert.
+// Scenario: file exists only in the source -> served from the source.
 func TestGetFromSource(t *testing.T) {
 	c := proxyClient()
 	for k, want := range seeded {
@@ -76,23 +76,23 @@ func TestGetFromSource(t *testing.T) {
 			t.Fatalf("%s: %v", k, err)
 		}
 		if !bytes.Equal(got, want) {
-			t.Fatalf("%s: Inhalt weicht ab (%d vs %d Bytes)", k, len(got), len(want))
+			t.Fatalf("%s: content differs (%d vs %d bytes)", k, len(got), len(want))
 		}
 	}
 }
 
-// Szenario: Datei existiert nirgends -> Fehlermeldung.
+// Scenario: file exists nowhere -> error.
 func TestGetMissing(t *testing.T) {
-	_, err := getBytes(t, proxyClient(), "gibt/es/nicht", nil)
+	_, err := getBytes(t, proxyClient(), "does/not/exist", nil)
 	requireCode(t, err, "NoSuchKey")
 
-	_, err = proxyClient().GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("kein-bucket"), Key: aws.String("x")})
+	_, err = proxyClient().GetObject(context.Background(), &s3.GetObjectInput{Bucket: aws.String("no-such-bucket"), Key: aws.String("x")})
 	requireCode(t, err, "NoSuchBucket")
 }
 
 func TestRange(t *testing.T) {
 	c := proxyClient()
-	big := seeded["gross/12mib.bin"]
+	big := seeded["large/12mib.bin"]
 	cases := map[string][]byte{
 		"bytes=0-0":              big[:1],
 		"bytes=1000-1999":        big[1000:2000],
@@ -101,12 +101,12 @@ func TestRange(t *testing.T) {
 		"bytes=5000000-99999999": big[5000000:],
 	}
 	for rng, want := range cases {
-		got, err := getBytes(t, c, "gross/12mib.bin", aws.String(rng))
+		got, err := getBytes(t, c, "large/12mib.bin", aws.String(rng))
 		if err != nil {
 			t.Fatalf("%s: %v", rng, err)
 		}
 		if !bytes.Equal(got, want) {
-			t.Fatalf("%s: %d Bytes statt %d", rng, len(got), len(want))
+			t.Fatalf("%s: %d bytes instead of %d", rng, len(got), len(want))
 		}
 	}
 	_, err := getBytes(t, c, "root.txt", aws.String("bytes=99999999-"))
@@ -119,12 +119,12 @@ func TestHeadObject(t *testing.T) {
 		t.Fatal(err)
 	}
 	if aws.ToInt64(out.ContentLength) != int64(len(seeded["root.txt"])) {
-		t.Errorf("ContentLength %d, erwartet %d", aws.ToInt64(out.ContentLength), len(seeded["root.txt"]))
+		t.Errorf("ContentLength %d, expected %d", aws.ToInt64(out.ContentLength), len(seeded["root.txt"]))
 	}
-	if aws.ToString(out.ContentType) != "text/plain" || out.Metadata["herkunft"] != "quelle" {
-		t.Errorf("Content-Type/Metadaten fehlen: %q %v", aws.ToString(out.ContentType), out.Metadata)
+	if aws.ToString(out.ContentType) != "text/plain" || out.Metadata["origin"] != "source" {
+		t.Errorf("Content-Type/metadata missing: %q %v", aws.ToString(out.ContentType), out.Metadata)
 	}
-	_, err = proxyClient().HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String("fehlt")})
+	_, err = proxyClient().HeadObject(context.Background(), &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String("missing")})
 	requireStatus(t, err, http.StatusNotFound)
 }
 
@@ -137,16 +137,16 @@ func TestConditionalGet(t *testing.T) {
 	}
 	_, err = c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("root.txt"), IfNoneMatch: head.ETag})
 	requireStatus(t, err, http.StatusNotModified)
-	_, err = c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("root.txt"), IfMatch: aws.String(`"falsch"`)})
+	_, err = c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("root.txt"), IfMatch: aws.String(`"wrong"`)})
 	requireCode(t, err, "PreconditionFailed")
 	out, err := c.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(bucket), Key: aws.String("root.txt"), IfMatch: head.ETag})
 	if err != nil {
-		t.Fatalf("If-Match mit passendem ETag: %v", err)
+		t.Fatalf("If-Match with matching ETag: %v", err)
 	}
 	out.Body.Close()
 }
 
-// listing sammelt alle Keys und CommonPrefixes über alle Seiten.
+// listing collects all keys and CommonPrefixes across all pages.
 type listing struct {
 	Keys     []string
 	Prefixes []string
@@ -205,7 +205,7 @@ func listV1(t *testing.T, c *s3.Client, prefix, delim string, maxKeys int32) lis
 			marker = *page.NextMarker
 		}
 		if l.Pages > 1000 {
-			t.Fatal("Pagination endet nicht")
+			t.Fatal("pagination does not end")
 		}
 	}
 }
@@ -214,23 +214,23 @@ var listCases = []struct {
 	name, prefix, delim string
 	maxKeys             int32
 }{
-	{"alles", "", "", 0},
+	{"all", "", "", 0},
 	{"delimiter", "", "/", 0},
 	{"prefix", "a/", "", 0},
 	{"prefix+delimiter", "c/", "/", 0},
 	{"pagination", "", "", 4},
 	{"pagination+delimiter", "", "/", 2},
-	{"sonderzeichen", "sonder/", "", 0},
+	{"special characters", "special/", "", 0},
 }
 
-// Solange der Layer leer ist, muss das Listing des Proxys dem der Quelle entsprechen.
+// As long as the layer is empty, the proxy listing must match the source listing.
 func TestListObjectsV2MatchesSource(t *testing.T) {
 	for _, tc := range listCases {
 		t.Run(tc.name, func(t *testing.T) {
 			want := listV2(t, srcAdmin, tc.prefix, tc.delim, tc.maxKeys)
 			got := listV2(t, proxyClient(), tc.prefix, tc.delim, tc.maxKeys)
 			if !reflect.DeepEqual(got.Keys, want.Keys) || !reflect.DeepEqual(got.Prefixes, want.Prefixes) {
-				t.Fatalf("Listing weicht ab:\nProxy:  %+v\nQuelle: %+v", got, want)
+				t.Fatalf("listing differs:\nproxy:  %+v\nsource: %+v", got, want)
 			}
 		})
 	}
@@ -242,7 +242,7 @@ func TestListObjectsV1MatchesSource(t *testing.T) {
 			want := listV2(t, srcAdmin, tc.prefix, tc.delim, 0)
 			got := listV1(t, proxyClient(), tc.prefix, tc.delim, tc.maxKeys)
 			if !reflect.DeepEqual(got.Keys, want.Keys) || !reflect.DeepEqual(got.Prefixes, want.Prefixes) {
-				t.Fatalf("Listing weicht ab:\nProxy:  %+v\nQuelle: %+v", got, want)
+				t.Fatalf("listing differs:\nproxy:  %+v\nsource: %+v", got, want)
 			}
 		})
 	}

@@ -1,4 +1,4 @@
-module s3-layer-proxy
+module github.com/bjalbor/s3-layer-proxy
 
 go 1.26.11
 

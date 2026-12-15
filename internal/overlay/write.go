@@ -15,16 +15,16 @@ import (
 	"github.com/versity/versitygw/s3err"
 	"github.com/versity/versitygw/s3response"
 
-	"s3-layer-proxy/internal/layer"
+	"github.com/bjalbor/s3-layer-proxy/internal/layer"
 )
 
-// PutObject schreibt immer in den Layer – unabhängig davon, ob das Objekt in
-// der Quelle existiert – und hebt einen evtl. Tombstone auf.
+// PutObject always writes to the layer – regardless of whether the object
+// exists in the source – and lifts a tombstone, if any.
 func (b *Backend) PutObject(ctx context.Context, in s3response.PutObjectInput) (s3response.PutObjectOutput, error) {
 	bucket, key := aws.ToString(in.Bucket), aws.ToString(in.Key)
 
-	// Checksumme: Bei aws-chunked mit Trailer prüft der Chunk-Reader von
-	// versitygw selbst; sonst prüft/berechnet ein HashReader.
+	// Checksum: with aws-chunked and a trailer the chunk reader of versitygw
+	// verifies it itself; otherwise a HashReader verifies/computes it.
 	algo, expected := requestedChecksum(in)
 	chRdr, trailing := in.Body.(middlewares.ChecksumReader)
 	trailing = trailing && chRdr.Algorithm() != ""
@@ -82,8 +82,8 @@ func (b *Backend) PutObject(ctx context.Context, in s3response.PutObjectInput) (
 	return out, nil
 }
 
-// DeleteObject entfernt ein Objekt aus Sicht des Clients. Existiert es in der
-// Quelle, bleibt ein Tombstone im Layer zurück; die Quelle bleibt unberührt.
+// DeleteObject removes an object from the client's point of view. If it exists
+// in the source, a tombstone remains in the layer; the source is untouched.
 func (b *Backend) DeleteObject(ctx context.Context, in *s3.DeleteObjectInput) (*s3.DeleteObjectOutput, error) {
 	if err := b.deleteObject(ctx, aws.ToString(in.Bucket), aws.ToString(in.Key), in.IfMatch); err != nil {
 		return nil, err
@@ -91,7 +91,7 @@ func (b *Backend) DeleteObject(ctx context.Context, in *s3.DeleteObjectInput) (*
 	return &s3.DeleteObjectOutput{}, nil
 }
 
-// DeleteObjects löscht mehrere Objekte; Fehler werden pro Key gemeldet.
+// DeleteObjects deletes several objects; errors are reported per key.
 func (b *Backend) DeleteObjects(ctx context.Context, in *s3.DeleteObjectsInput) (s3response.DeleteResult, error) {
 	var res s3response.DeleteResult
 	if in.Delete == nil {
@@ -119,11 +119,11 @@ func (b *Backend) deleteObject(ctx context.Context, bucket, key string, ifMatch 
 		return err
 	}
 	if local && e.State == layer.Tombstone && nonEmpty(ifMatch) == nil {
-		return nil // bereits gelöscht, keine Anfrage an die Quelle nötig
+		return nil // already deleted, no request to the source needed
 	}
 	srcETag, srcExists, err := b.sourceETag(ctx, bucket, key)
 	if err != nil {
-		return err // im Zweifel nichts ändern
+		return err // when in doubt, change nothing
 	}
 	if nonEmpty(ifMatch) != nil {
 		etag, exists := srcETag, srcExists
@@ -135,12 +135,12 @@ func (b *Backend) deleteObject(ctx context.Context, bucket, key string, ifMatch 
 		}
 	}
 	if !local && !srcExists {
-		return nil // S3: Löschen eines nicht existierenden Objekts ist erfolgreich
+		return nil // S3: deleting a missing object succeeds
 	}
 	return b.store.Delete(bucket, key, srcExists)
 }
 
-// sourceETag liefert ETag und Existenz eines Objekts in der Quelle.
+// sourceETag returns the ETag and existence of an object in the source.
 func (b *Backend) sourceETag(ctx context.Context, bucket, key string) (string, bool, error) {
 	head, err := b.src.HeadObject(ctx, &s3.HeadObjectInput{Bucket: aws.String(bucket), Key: aws.String(key)})
 	switch {
@@ -153,10 +153,10 @@ func (b *Backend) sourceETag(ctx context.Context, bucket, key string) (string, b
 	}
 }
 
-// writeCheck liefert für bedingte Schreibzugriffe (If-Match/If-None-Match) die
-// Prüffunktion für layer.Commit, sonst nil. Der Zustand der Quelle wird vorab
-// ermittelt (nur relevant, wenn der Layer keinen Eintrag hat); die eigentliche
-// Prüfung erfolgt atomar in der Schreibtransaktion.
+// writeCheck returns, for conditional writes (If-Match/If-None-Match), the
+// check function for layer.Commit, otherwise nil. The state of the source is
+// determined beforehand (only relevant if the layer has no entry); the actual
+// check happens atomically in the write transaction.
 func (b *Backend) writeCheck(ctx context.Context, bucket, key string, ifMatch, ifNoneMatch *string) (func(*layer.Entry) error, error) {
 	if nonEmpty(ifMatch) == nil && nonEmpty(ifNoneMatch) == nil {
 		return nil, nil
@@ -174,8 +174,8 @@ func (b *Backend) writeCheck(ctx context.Context, bucket, key string, ifMatch, i
 	}, nil
 }
 
-// checkWritePreconditions wertet If-Match/If-None-Match eines schreibenden
-// Requests gegen den aktuellen Zustand aus (S3-Semantik für bedingte PUTs).
+// checkWritePreconditions evaluates If-Match/If-None-Match of a write request
+// against the current state (S3 semantics for conditional PUTs).
 func checkWritePreconditions(etag string, exists bool, ifMatch, ifNoneMatch *string) error {
 	if m := nonEmpty(ifMatch); m != nil {
 		if !exists {

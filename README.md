@@ -1,130 +1,172 @@
 # S3 Layer Proxy
 
-S3-kompatibler Endpoint mit lokalem Schreib-Layer vor einem bestehenden S3-Speicher (der „Quelle“).
+[![CI](https://github.com/bjalbor/s3-layer-proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/bjalbor/s3-layer-proxy/actions/workflows/ci.yml)
 
-- **Lesen:** Objekte kommen aus dem lokalen Layer, falls dort vorhanden, sonst gestreamt aus der Quelle.
-- **Schreiben, Überschreiben, Löschen, Kopieren, Multipart:** Das passiert ausschließlich im lokalen Layer.
-- **Auf die Quelle wird unter keinen Umständen geschrieben.**
+An S3-compatible endpoint that puts a local, writable layer in front of an existing S3 storage (the "source").
 
-Typischer Einsatz: Eine Anwendung (z. B. Nextcloud) arbeitet mit einem Produktiv-Datenbestand, darf ihn aber nicht verändern, etwa in Test-, Schulungs- oder Migrationsumgebungen.
+- **Reads** are served from the local layer if the object is there, otherwise streamed from the source.
+- **Writes, overwrites, deletes, copies and multipart uploads** happen exclusively in the local layer.
+- **Nothing is ever written to the source.**
 
-## Funktionsweise
+Typical use: an application (e.g. Nextcloud) works with a production data set but must not change it – test, training or migration environments.
+
+## How it works
 
 ```
-Client ──SigV4──▶ S3 Layer Proxy ──┬──▶ lokaler Layer (Dateien + Index)   lesen/schreiben
-                                   └──▶ Quelle (S3)                         nur GET/HEAD
+client ──SigV4──▶ S3 Layer Proxy ──┬──▶ local layer (files + index)   read/write
+                                   └──▶ source (S3)                    GET/HEAD only
 ```
 
-| Situation | Verhalten |
+| Situation | Behaviour |
 |---|---|
-| Objekt nur in der Quelle | wird aus der Quelle geliefert |
-| Objekt nirgends vorhanden | `NoSuchKey` |
-| Objekt geschrieben (neu oder Quellobjekt überschrieben) | liegt im Layer und überdeckt die Quelle |
-| Quellobjekt gelöscht | Löschmarkierung (Tombstone) im Layer, das Objekt ist danach unsichtbar |
-| Listing | gemeinsamer Stand aus Quelle und Layer |
+| Object exists only in the source | served from the source |
+| Object exists nowhere | `NoSuchKey` |
+| Object written (new or overwriting a source object) | stored in the layer, hides the source version |
+| Source object deleted | tombstone in the layer, the object is invisible afterwards |
+| Listing | merged view of source and layer |
 
-Schutz der Quelle:
-- Der Quell-Client bietet nur Lesemethoden.
-- Der HTTP-Transport lässt nur `GET` und `HEAD` durch.
-- Die Integrationstests prüfen nach jedem Lauf per Checksumme, dass die Quelle unverändert ist.
+Protection of the source:
+- The source client only offers read methods.
+- The HTTP transport to the source lets only `GET` and `HEAD` through.
+- The integration tests verify after every run via checksums that the source is unchanged.
 
-Für die Quelle sollten trotzdem Zugangsdaten **nur mit Leserechten** verwendet werden.
+Still, use source credentials **with read permissions only**.
 
-### Unterstützte S3-Operationen
+### Supported S3 operations
 
-- **Objekte:** GetObject, HeadObject (inkl. Range, `partNumber`, If-Header, Checksummen), PutObject (inkl. bedingter PUTs, Content-MD5, `x-amz-checksum-*`, aws-chunked), DeleteObject, DeleteObjects, CopyObject
+- **Objects:** GetObject, HeadObject (incl. range, `partNumber`, conditional headers, checksums), PutObject (incl. conditional PUT, Content-MD5, `x-amz-checksum-*`, aws-chunked), DeleteObject, DeleteObjects, CopyObject
 - **Listing:** ListObjectsV2, ListObjects (v1)
 - **Multipart:** Create, UploadPart, UploadPartCopy, ListParts, ListMultipartUploads, Abort, Complete
-- **Buckets:** ListBuckets, HeadBucket (Buckets werden 1:1 aus der Quelle übernommen)
+- **Buckets:** ListBuckets, HeadBucket (buckets are taken 1:1 from the source)
 
-Nicht unterstützt (`NotImplemented`):
-- Anlegen und Löschen von Buckets
-- Versionierung
-- ACL-, Policy-, Lifecycle- und Tagging-Schreibzugriffe
+Not supported (`NotImplemented`):
+- creating and deleting buckets
+- versioning
+- writing ACLs, policies, lifecycle rules and tags
 
-`GetObjectTagging` liefert eine leere Liste. Presigned URLs (Signatur im Query-String) sind nicht getestet.
+`GetObjectTagging` returns an empty tag set. Presigned URLs (signature in the query string) are untested.
 
-## Konfiguration
+## Image
 
-Konfiguriert wird ausschließlich über Umgebungsvariablen.
+Images are published to the GitHub Container Registry:
 
-| Variable | Bedeutung | Standard |
+| Tag | Content |
+|---|---|
+| `ghcr.io/bjalbor/s3-layer-proxy:latest` | latest release |
+| `ghcr.io/bjalbor/s3-layer-proxy:<x.y.z>` | release |
+| `ghcr.io/bjalbor/s3-layer-proxy:<x.y.z>-rc.<n>` | release candidate |
+| `ghcr.io/bjalbor/s3-layer-proxy:develop` | current development state |
+
+The image runs as non-root user (`nonroot`, UID 65532), listens on port 7070 (plain HTTP, no TLS) and keeps its data under `/data`.
+
+## Configuration
+
+Configuration is done exclusively via environment variables.
+
+| Variable | Meaning | Default |
 |---|---|---|
-| `S3LP_ACCESS_KEY`, `S3LP_SECRET_KEY` | Zugangsdaten der Clients (SigV4) | **Pflicht** |
-| `S3LP_SOURCE_ENDPOINT` | URL der Quelle, z. B. `https://s3.example.com` | **Pflicht** |
-| `S3LP_SOURCE_ACCESS_KEY`, `S3LP_SOURCE_SECRET_KEY` | Zugangsdaten für die Quelle (Leserechte genügen) | **Pflicht** |
-| `S3LP_SOURCE_REGION` | Region für die Signatur gegenüber der Quelle | `us-east-1` |
-| `S3LP_SOURCE_PATH_STYLE` | Path-Style-Adressierung der Quelle (`false` für virtual-hosted, z. B. AWS) | `true` |
-| `S3LP_LISTEN` | Adresse des S3-Endpoints | `:7070` |
-| `S3LP_REGION` | Region, mit der Clients signieren müssen | `us-east-1` |
-| `S3LP_DATA_DIR` | Verzeichnis des lokalen Layers | `/data` |
-| `S3LP_MULTIPART_MAX_AGE` | unvollständige Multipart-Uploads werden danach entfernt (`0` = nie) | `168h` |
-| `S3LP_BUCKET_CACHE_TTL` | wie lange die Existenz eines Buckets in der Quelle gecacht wird | `30s` |
-| `S3LP_ACCESS_LOG` | Access-Log im AWS-Format: `stdout`, `stderr` oder Dateipfad (leer = aus) | leer |
-| `S3LP_LOG_LEVEL` | `info` oder `debug` (Request-Details, Secrets maskiert) | `info` |
+| `S3LP_ACCESS_KEY`, `S3LP_SECRET_KEY` | credentials clients sign with (SigV4) | **required** |
+| `S3LP_SOURCE_ENDPOINT` | URL of the source, e.g. `https://s3.example.com` | **required** |
+| `S3LP_SOURCE_ACCESS_KEY`, `S3LP_SOURCE_SECRET_KEY` | credentials for the source (read access is sufficient) | **required** |
+| `S3LP_SOURCE_REGION` | region used to sign requests to the source | `us-east-1` |
+| `S3LP_SOURCE_PATH_STYLE` | path-style addressing of the source (`false` for virtual-hosted, e.g. AWS) | `true` |
+| `S3LP_LISTEN` | address of the S3 endpoint | `:7070` |
+| `S3LP_REGION` | region clients must sign with | `us-east-1` |
+| `S3LP_DATA_DIR` | directory of the local layer | `/data` |
+| `S3LP_MULTIPART_MAX_AGE` | incomplete multipart uploads are removed after this (`0` = never) | `168h` |
+| `S3LP_BUCKET_CACHE_TTL` | how long the existence of a source bucket is cached | `30s` |
+| `S3LP_ACCESS_LOG` | access log in AWS format: `stdout`, `stderr` or a file path (empty = off) | empty |
+| `S3LP_LOG_LEVEL` | `info` or `debug` (request details, secrets masked) | `info` |
 
-Der Health-Check `GET /_health` ist ohne Authentifizierung erreichbar.
+The health check `GET /_health` is reachable without authentication. The image is based on distroless, so a shell-based healthcheck is not possible.
 
-Der Proxy spricht nach außen nur HTTP. Wenn TLS nötig ist, übernimmt das ein vorgeschalteter Reverse-Proxy. Alternativ läuft der Client im selben Docker-Netz.
+For a source with a private CA, mount the CA file and point `SSL_CERT_FILE` to it.
 
-Für eine Quelle mit eigener CA kann über `SSL_CERT_FILE` eine CA-Datei angegeben werden.
+The proxy itself speaks plain HTTP only. If TLS is needed, put a reverse proxy in front of it or run the client in the same Docker network.
 
-## Betrieb mit Docker
+## Running with Docker
 
 ```bash
-docker build -t s3-layer-proxy .
 docker run -d --name s3-layer-proxy -p 7070:7070 \
   -e S3LP_ACCESS_KEY=... -e S3LP_SECRET_KEY=... \
   -e S3LP_SOURCE_ENDPOINT=https://s3.example.com \
   -e S3LP_SOURCE_ACCESS_KEY=... -e S3LP_SOURCE_SECRET_KEY=... \
   -v s3lp-data:/data \
-  s3-layer-proxy
+  ghcr.io/bjalbor/s3-layer-proxy:latest
 ```
 
-Zum Container:
-- **Benutzer:** Er läuft als Nicht-Root-Benutzer (`nonroot`, UID 65532). Ein per Bind-Mount eingebundenes Datenverzeichnis muss für diese UID schreibbar sein. Ein Docker-Volume funktioniert ohne weitere Einstellung.
-- **Datenverzeichnis:** Es enthält alle Änderungen gegenüber der Quelle. Für eine Sicherung den Container stoppen, dann das Verzeichnis kopieren.
-- **Zurücksetzen:** Container stoppen und das Datenverzeichnis leeren. Danach zeigt der Proxy wieder genau den Stand der Quelle.
-- **Neustart:** Beim Start werden Reste eines vorherigen Absturzes aufgeräumt (Temp-Dateien, verwaiste Objekt- und Part-Dateien).
+Or with Docker Compose:
 
-Für die Entwicklung startet `docker compose up --build` den Proxy zusammen mit SeaweedFS als Quelle:
-- SeaweedFS ist unter `:8333` erreichbar, mit `quelleadmin` / `quellesecret`.
-- Der Proxy ist unter `:7070` erreichbar, mit `devaccess` / `devsecret`.
+```yaml
+services:
+  s3proxy:
+    image: ghcr.io/bjalbor/s3-layer-proxy:latest
+    environment:
+      S3LP_ACCESS_KEY: <choose>
+      S3LP_SECRET_KEY: <choose>
+      S3LP_SOURCE_ENDPOINT: https://<source>
+      S3LP_SOURCE_ACCESS_KEY: <read-only key of the source>
+      S3LP_SOURCE_SECRET_KEY: <...>
+      S3LP_ACCESS_LOG: stdout
+    volumes:
+      - s3proxy-data:/data   # a bind mount must be writable for UID 65532
+
+volumes:
+  s3proxy-data:
+```
+
+Operations:
+- **Data directory:** it holds all changes relative to the source. To back it up, stop the container and copy the directory.
+- **Reset:** stop the container and empty the data directory. Afterwards the proxy shows exactly the state of the source again.
+- **Restart:** on startup, leftovers of a previous crash are cleaned up (temp files, orphaned object and part files).
+- **Transfer without registry:** `docker save <image> | gzip | ssh user@server 'gunzip | docker load'`
 
 ## Nextcloud
 
-Beispiel für den Primary Object Storage (`config/config.php`):
+Example for primary object storage (`config/config.php`):
 
 ```php
 'objectstore' => [
   'class' => '\\OC\\Files\\ObjectStore\\S3',
   'arguments' => [
-    'bucket' => 'nextcloud',          // muss in der Quelle existieren
-    'hostname' => 's3-layer-proxy',
+    'bucket' => 'nextcloud',          // must exist in the source
+    'hostname' => 's3proxy',
     'port' => 7070,
     'use_ssl' => false,
     'use_path_style' => true,
     'region' => 'us-east-1',          // = S3LP_REGION
     'key' => '<S3LP_ACCESS_KEY>',
     'secret' => '<S3LP_SECRET_KEY>',
-    'use_presigned_url' => false,     // Standard; nicht aktivieren
+    'use_presigned_url' => false,     // default; do not enable
   ],
 ],
 ```
 
-Hinweise:
-- **Bucket:** Er muss in der Quelle existieren. Fehlt er, versucht Nextcloud ihn anzulegen, und das schlägt fehl, weil der Proxy keine Buckets anlegt.
-- **Presigned URLs:** `use_presigned_url` muss aus bleiben, das ist der Standard. Dann liefert Nextcloud Downloads selbst aus, statt vorsignierte URLs des Speichers herauszugeben.
-- **Tags:** Nextcloud nutzt keine Object-Tags, auch nicht beim Kopieren über `MultipartCopy`.
-- **Datenbank:** Nextcloud speichert zu jedem Objekt Metadaten in seiner Datenbank. Für einen konsistenten Testbetrieb braucht Nextcloud eine eigene Kopie der Datenbank, deren Stand zur Quelle passt.
+Notes:
+- **Bucket:** it must exist in the source. If it is missing, Nextcloud tries to create it, which fails because the proxy does not create buckets.
+- **Presigned URLs:** keep `use_presigned_url` disabled (the default). Nextcloud then serves downloads itself instead of handing out presigned URLs of the storage.
+- **Tags:** Nextcloud does not use object tags, not even when copying via `MultipartCopy`.
+- **Database:** Nextcloud keeps metadata for every object in its database. A test instance needs its own copy of the database whose state matches the source – never share the production database.
+- **Reset of a test environment:** stop the proxy, empty its data volume and restore the Nextcloud database to the matching state.
 
-## Entwicklung
+## Development
 
 ```bash
 go build ./...
 go vet ./... && gofmt -l .
-go test ./...                                                 # Unit-Tests
-go test -tags integration -count=1 ./internal/integration/... # Integrationstests (Docker nötig, startet SeaweedFS)
+go test ./...                                                 # unit tests
+go test -tags integration -count=1 ./internal/integration/... # integration tests (needs Docker, starts SeaweedFS)
+docker compose up --build                                     # SeaweedFS as source (:8333) + proxy (:7070)
 ```
 
-Details zur Architektur stehen in `CLAUDE.md` und `PLAN.md`.
+With Docker Compose:
+- SeaweedFS is reachable at `:8333` with `sourceadmin` / `sourcesecret`.
+- The proxy is reachable at `:7070` with `devaccess` / `devsecret`.
+
+Changes are documented in [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+[Apache License 2.0](LICENSE)
+
+The S3 frontend is provided by [versitygw](https://github.com/versity/versitygw) (Apache License 2.0, Copyright 2023 Versity Software).

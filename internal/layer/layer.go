@@ -1,12 +1,12 @@
-// Package layer ist der lokale Schreib-Layer: Objektdaten als Dateien unter
-// DATA_DIR/objects, Metadaten und Tombstones in einem bbolt-Index.
+// Package layer is the local write layer: object data as files under
+// DATA_DIR/objects, metadata and tombstones in a bbolt index.
 //
-// Ablauf beim Schreiben: Stage (Body in Temp-Datei streamen, Größe und MD5
-// berechnen) → Commit (Datei per rename an ihren Platz, Index-Eintrag in einer
-// bbolt-Transaktion; die Datei eines überschriebenen Eintrags wird erst nach
-// erfolgreichem Commit gelöscht).
+// Write flow: Stage (stream the body into a temp file, compute size and MD5)
+// → Commit (move the file into place via rename, index entry in a bbolt
+// transaction; the file of an overwritten entry is deleted only after a
+// successful commit).
 //
-// Das Paket kennt keine S3-Typen; es speichert Strings.
+// The package knows no S3 types; it stores strings.
 package layer
 
 import (
@@ -26,22 +26,22 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// State eines Index-Eintrags.
+// State of an index entry.
 type State string
 
 const (
-	// Live: Objekt liegt im Layer und überdeckt ein evtl. gleichnamiges Quellobjekt.
+	// Live: the object is in the layer and overlays a source object with the same name, if any.
 	Live State = "live"
-	// Tombstone: Objekt gilt als gelöscht und verdeckt das Quellobjekt.
+	// Tombstone: the object counts as deleted and hides the source object.
 	Tombstone State = "tombstone"
 )
 
-// Entry ist ein Index-Eintrag.
+// Entry is an index entry.
 type Entry struct {
 	State    State     `json:"state"`
 	File     string    `json:"file,omitempty"`
 	Size     int64     `json:"size,omitempty"`
-	ETag     string    `json:"etag,omitempty"` // inkl. Anführungszeichen
+	ETag     string    `json:"etag,omitempty"` // including quotes
 	Modified time.Time `json:"modified"`
 
 	ContentType        string            `json:"contentType,omitempty"`
@@ -52,33 +52,33 @@ type Entry struct {
 	Expires            string            `json:"expires,omitempty"`
 	Metadata           map[string]string `json:"metadata,omitempty"`
 
-	ChecksumAlgorithm string `json:"checksumAlgorithm,omitempty"` // z. B. CRC64NVME
+	ChecksumAlgorithm string `json:"checksumAlgorithm,omitempty"` // e.g. CRC64NVME
 	ChecksumType      string `json:"checksumType,omitempty"`      // FULL_OBJECT / COMPOSITE
 	Checksum          string `json:"checksum,omitempty"`
 
-	// PartSizes ist bei Objekten aus Multipart-Uploads gesetzt (GET/HEAD mit partNumber).
+	// PartSizes is set for objects from multipart uploads (GET/HEAD with partNumber).
 	PartSizes []int64 `json:"partSizes,omitempty"`
 }
 
 var bucketObjects = []byte("objects")
 
-// Store ist der lokale Layer.
+// Store is the local layer.
 type Store struct {
 	dir string
 	db  *bolt.DB
 }
 
-// Open öffnet (bzw. legt an) den Layer in dir und räumt Reste eines
-// vorherigen Absturzes auf.
+// Open opens (or creates) the layer in dir and cleans up leftovers of a
+// previous crash.
 func Open(dir string) (*Store, error) {
 	for _, d := range []string{"objects", "tmp", "uploads"} {
 		if err := os.MkdirAll(filepath.Join(dir, d), 0o750); err != nil {
-			return nil, fmt.Errorf("layer: verzeichnis anlegen: %w", err)
+			return nil, fmt.Errorf("layer: create directory: %w", err)
 		}
 	}
 	db, err := bolt.Open(filepath.Join(dir, "index.db"), 0o640, &bolt.Options{Timeout: 5 * time.Second})
 	if err != nil {
-		return nil, fmt.Errorf("layer: index öffnen: %w", err)
+		return nil, fmt.Errorf("layer: open index: %w", err)
 	}
 	err = db.Update(func(tx *bolt.Tx) error {
 		if _, err := tx.CreateBucketIfNotExists(bucketObjects); err != nil {
@@ -89,7 +89,7 @@ func Open(dir string) (*Store, error) {
 	})
 	if err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("layer: index initialisieren: %w", err)
+		return nil, fmt.Errorf("layer: initialize index: %w", err)
 	}
 	s := &Store{dir: dir, db: db}
 	if err := s.recover(); err != nil {
@@ -99,22 +99,22 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
-// Close schließt den Index.
+// Close closes the index.
 func (s *Store) Close() error { return s.db.Close() }
 
 func (s *Store) objectPath(file string) string {
 	return filepath.Join(s.dir, "objects", file[:2], file)
 }
 
-// syncDir schreibt Verzeichniseinträge (z. B. nach rename) auf die Platte.
+// syncDir flushes directory entries (e.g. after rename) to disk.
 func syncDir(dir string) error {
 	d, err := os.Open(dir)
 	if err != nil {
-		return fmt.Errorf("layer: verzeichnis öffnen: %w", err)
+		return fmt.Errorf("layer: open directory: %w", err)
 	}
 	defer d.Close()
 	if err := d.Sync(); err != nil {
-		return fmt.Errorf("layer: verzeichnis sichern: %w", err)
+		return fmt.Errorf("layer: sync directory: %w", err)
 	}
 	return nil
 }
@@ -125,7 +125,7 @@ func newID() string {
 	return hex.EncodeToString(b)
 }
 
-// Get liefert den Index-Eintrag; ok=false, wenn es keinen gibt.
+// Get returns the index entry; ok=false if there is none.
 func (s *Store) Get(bucket, key string) (e Entry, ok bool, err error) {
 	err = s.db.View(func(tx *bolt.Tx) error {
 		e, ok, err = getEntry(tx, bucket, key)
@@ -134,10 +134,10 @@ func (s *Store) Get(bucket, key string) (e Entry, ok bool, err error) {
 	return e, ok, err
 }
 
-// OpenObject liefert Eintrag und geöffnete Datei eines Live-Objekts. Bei einem
-// Tombstone oder fehlendem Eintrag ist f nil. Wird die Datei zwischen Lookup
-// und Öffnen durch ein Überschreiben entfernt, wird erneut nachgeschlagen.
-// Der Aufrufer schließt f.
+// OpenObject returns the entry and the opened file of a live object. For a
+// tombstone or a missing entry f is nil. If the file is removed by an
+// overwrite between lookup and open, the lookup is repeated.
+// The caller closes f.
 func (s *Store) OpenObject(bucket, key string) (e Entry, f *os.File, ok bool, err error) {
 	for attempt := 0; attempt < 5; attempt++ {
 		e, ok, err = s.Get(bucket, key)
@@ -149,20 +149,20 @@ func (s *Store) OpenObject(bucket, key string) (e Entry, f *os.File, ok bool, er
 			return e, f, true, nil
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
-			return e, nil, true, fmt.Errorf("layer: objekt öffnen: %w", err)
+			return e, nil, true, fmt.Errorf("layer: open object: %w", err)
 		}
 	}
-	return e, nil, true, fmt.Errorf("layer: objektdatei für %s/%s wiederholt nicht gefunden", bucket, key)
+	return e, nil, true, fmt.Errorf("layer: object file for %s/%s repeatedly not found", bucket, key)
 }
 
-// Staged ist ein vollständig empfangener, noch nicht veröffentlichter Body.
+// Staged is a completely received body that is not yet published.
 type Staged struct {
 	path string
 	Size int64
 	MD5  string // hex
 }
 
-// Discard entfernt die Temp-Datei (no-op nach Commit).
+// Discard removes the temp file (no-op after Commit).
 func (st *Staged) Discard() {
 	if st != nil && st.path != "" {
 		_ = os.Remove(st.path)
@@ -170,13 +170,13 @@ func (st *Staged) Discard() {
 	}
 }
 
-// Stage streamt r in eine Temp-Datei und berechnet Größe und MD5. Fehler beim
-// Lesen (z. B. Checksummen- oder Signaturfehler aus dem Reader) werden
-// unverändert zurückgegeben; die Temp-Datei wird dann entfernt.
+// Stage streams r into a temp file and computes size and MD5. Read errors
+// (e.g. checksum or signature errors from the reader) are returned
+// unchanged; the temp file is removed in that case.
 func (s *Store) Stage(r io.Reader) (*Staged, error) {
 	f, err := os.CreateTemp(filepath.Join(s.dir, "tmp"), "stage-")
 	if err != nil {
-		return nil, fmt.Errorf("layer: temp-datei: %w", err)
+		return nil, fmt.Errorf("layer: temp file: %w", err)
 	}
 	st := &Staged{path: f.Name()}
 	h := md5.New()
@@ -196,10 +196,10 @@ func (s *Store) Stage(r io.Reader) (*Staged, error) {
 	return st, nil
 }
 
-// Commit veröffentlicht st unter bucket/key mit den Metadaten aus e (State,
-// File und Size werden gesetzt). check wird – sofern nicht nil – innerhalb der
-// Schreibtransaktion mit dem bisherigen Eintrag aufgerufen (old=nil, wenn
-// keiner existiert) und kann den Commit mit einem Fehler verhindern.
+// Commit publishes st under bucket/key with the metadata from e (State,
+// File and Size are set). check, if not nil, is called inside the write
+// transaction with the previous entry (old=nil if there is none) and can
+// prevent the commit by returning an error.
 func (s *Store) Commit(bucket, key string, st *Staged, e Entry, check func(old *Entry) error) (Entry, error) {
 	e.State = Live
 	e.File = newID()
@@ -209,7 +209,7 @@ func (s *Store) Commit(bucket, key string, st *Staged, e Entry, check func(old *
 	}
 	dst := s.objectPath(e.File)
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
-		return Entry{}, fmt.Errorf("layer: verzeichnis anlegen: %w", err)
+		return Entry{}, fmt.Errorf("layer: create directory: %w", err)
 	}
 
 	var oldFile string
@@ -228,10 +228,10 @@ func (s *Store) Commit(bucket, key string, st *Staged, e Entry, check func(old *
 			}
 		}
 		if err := os.Rename(st.path, dst); err != nil {
-			return fmt.Errorf("layer: objekt veröffentlichen: %w", err)
+			return fmt.Errorf("layer: publish object: %w", err)
 		}
-		// Verzeichnis sichern, damit der Index nie auf eine nach einem
-		// Absturz fehlende Datei zeigt.
+		// Sync the directory so the index never points to a file that is
+		// missing after a crash.
 		if err := syncDir(filepath.Dir(dst)); err != nil {
 			_ = os.Rename(dst, st.path)
 			return err
@@ -255,9 +255,9 @@ func (s *Store) Commit(bucket, key string, st *Staged, e Entry, check func(old *
 	return e, nil
 }
 
-// Delete entfernt bucket/key aus dem Layer. Mit tombstone=true bleibt ein
-// Tombstone zurück, der ein gleichnamiges Quellobjekt verdeckt. Die Datei
-// eines Live-Eintrags wird nach dem Commit gelöscht.
+// Delete removes bucket/key from the layer. With tombstone=true a tombstone
+// remains that hides a source object with the same name. The file of a live
+// entry is deleted after the commit.
 func (s *Store) Delete(bucket, key string, tombstone bool) error {
 	var oldFile string
 	err := s.db.Update(func(tx *bolt.Tx) error {
@@ -285,14 +285,14 @@ func (s *Store) Delete(bucket, key string, tombstone bool) error {
 	return nil
 }
 
-// KeyEntry ist ein Ergebnis von Scan.
+// KeyEntry is a result of Scan.
 type KeyEntry struct {
 	Key   string
 	Entry Entry
 }
 
-// Scan liefert bis zu limit Einträge (live und Tombstones) mit Präfix prefix
-// und Key > after, bytewise sortiert (entspricht der S3-Sortierung).
+// Scan returns up to limit entries (live and tombstones) with prefix prefix
+// and key > after, sorted bytewise (matches the S3 order).
 func (s *Store) Scan(bucket, prefix, after string, limit int) ([]KeyEntry, error) {
 	var out []KeyEntry
 	err := s.db.View(func(tx *bolt.Tx) error {
@@ -315,7 +315,7 @@ func (s *Store) Scan(bucket, prefix, after string, limit int) ([]KeyEntry, error
 			}
 			var e Entry
 			if err := json.Unmarshal(v, &e); err != nil {
-				return fmt.Errorf("layer: eintrag %s/%s defekt: %w", bucket, key, err)
+				return fmt.Errorf("layer: entry %s/%s corrupt: %w", bucket, key, err)
 			}
 			out = append(out, KeyEntry{Key: key, Entry: e})
 		}
@@ -335,7 +335,7 @@ func getEntry(tx *bolt.Tx, bucket, key string) (Entry, bool, error) {
 	}
 	var e Entry
 	if err := json.Unmarshal(v, &e); err != nil {
-		return Entry{}, false, fmt.Errorf("layer: eintrag %s/%s defekt: %w", bucket, key, err)
+		return Entry{}, false, fmt.Errorf("layer: entry %s/%s corrupt: %w", bucket, key, err)
 	}
 	return e, true, nil
 }

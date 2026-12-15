@@ -7,19 +7,19 @@ import (
 	"sync/atomic"
 )
 
-// ErrWriteBlocked wird geliefert, wenn ein nicht lesender Request an die Quelle
-// gehen sollte. Das darf nie passieren und weist auf einen Programmfehler hin.
-var ErrWriteBlocked = errors.New("schreibender Zugriff auf die Quelle blockiert")
+// ErrWriteBlocked is returned when a non-read request was about to be sent to
+// the source. This must never happen and indicates a programming error.
+var ErrWriteBlocked = errors.New("write access to the source blocked")
 
-// Guard ist ein http.RoundTripper, der ausschließlich GET und HEAD an die Quelle
-// durchlässt. Alle anderen Methoden werden abgewiesen, bevor sie das Netz erreichen.
+// Guard is an http.RoundTripper that lets only GET and HEAD through to the
+// source. All other methods are rejected before they reach the network.
 type Guard struct {
 	base    http.RoundTripper
 	allowed atomic.Int64
 	blocked atomic.Int64
 }
 
-// NewGuard umhüllt base (nil = http.DefaultTransport).
+// NewGuard wraps base (nil = http.DefaultTransport).
 func NewGuard(base http.RoundTripper) *Guard {
 	if base == nil {
 		base = http.DefaultTransport
@@ -27,7 +27,7 @@ func NewGuard(base http.RoundTripper) *Guard {
 	return &Guard{base: base}
 }
 
-// RoundTrip implementiert http.RoundTripper.
+// RoundTrip implements http.RoundTripper.
 func (g *Guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	switch req.Method {
 	case http.MethodGet, http.MethodHead:
@@ -42,8 +42,8 @@ func (g *Guard) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 }
 
-// Allowed liefert die Anzahl durchgelassener (lesender) Requests.
+// Allowed returns the number of requests let through (reads).
 func (g *Guard) Allowed() int64 { return g.allowed.Load() }
 
-// Blocked liefert die Anzahl abgewiesener Requests. Muss immer 0 sein.
+// Blocked returns the number of rejected requests. Must always be 0.
 func (g *Guard) Blocked() int64 { return g.blocked.Load() }

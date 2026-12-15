@@ -10,21 +10,21 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// recover räumt beim Start auf:
-//   - tmp/ wird geleert (abgebrochene Uploads),
-//   - Dateien in objects/, auf die kein Index-Eintrag verweist, werden gelöscht
-//     (Absturz zwischen rename und Commit oder vor dem Löschen einer ersetzten Datei).
+// recover cleans up on startup:
+//   - tmp/ is emptied (aborted uploads),
+//   - files in objects/ that no index entry refers to are deleted
+//     (crash between rename and commit or before deleting a replaced file).
 func (s *Store) recover() error {
 	tmp := filepath.Join(s.dir, "tmp")
 	entries, err := os.ReadDir(tmp)
 	if err != nil {
-		return fmt.Errorf("layer: tmp lesen: %w", err)
+		return fmt.Errorf("layer: read tmp: %w", err)
 	}
 	for _, e := range entries {
 		_ = os.RemoveAll(filepath.Join(tmp, e.Name()))
 	}
 
-	referenced := map[string]string{} // Datei -> bucket/key
+	referenced := map[string]string{} // file -> bucket/key
 	err = s.db.View(func(tx *bolt.Tx) error {
 		return tx.Bucket(bucketObjects).ForEachBucket(func(name []byte) error {
 			return tx.Bucket(bucketObjects).Bucket(name).ForEach(func(k, v []byte) error {
@@ -40,7 +40,7 @@ func (s *Store) recover() error {
 		})
 	})
 	if err != nil {
-		return fmt.Errorf("layer: index lesen: %w", err)
+		return fmt.Errorf("layer: read index: %w", err)
 	}
 
 	removed := 0
@@ -57,16 +57,16 @@ func (s *Store) recover() error {
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("layer: objekte prüfen: %w", err)
+		return fmt.Errorf("layer: check objects: %w", err)
 	}
 	if removed > 0 {
-		log.Printf("layer: %d verwaiste Objektdateien entfernt", removed)
+		log.Printf("layer: removed %d orphaned object files", removed)
 	}
-	// Einträge ohne Datei (sollte dank fsync nicht vorkommen) werden nur
-	// gemeldet: Entfernen würde stillschweigend die Quellversion sichtbar machen.
+	// Entries without a file (should not happen thanks to fsync) are only
+	// reported: removing them would silently expose the source version.
 	for file, key := range referenced {
 		if _, err := os.Stat(s.objectPath(file)); err != nil {
-			log.Printf("layer: WARNUNG: objektdatei für %s fehlt (%v)", key, err)
+			log.Printf("layer: WARNING: object file for %s is missing (%v)", key, err)
 		}
 	}
 	return s.recoverUploads()

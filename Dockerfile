@@ -7,7 +7,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/s3-layer-proxy ./cmd/s3-layer-proxy \
  && mkdir -p /out/data
 
-# Laufzeit
+# Runtime
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/s3-layer-proxy /s3-layer-proxy
 COPY --from=build --chown=nonroot:nonroot /out/data /data

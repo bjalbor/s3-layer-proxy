@@ -1,4 +1,4 @@
-// Package config liest die Konfiguration aus Umgebungsvariablen (Präfix S3LP_).
+// Package config reads the configuration from environment variables (prefix S3LP_).
 package config
 
 import (
@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Source beschreibt die Verbindung zur Quelle (nur lesend genutzt).
+// Source describes the connection to the source (used read-only).
 type Source struct {
 	Endpoint  string
 	AccessKey string
@@ -19,7 +19,7 @@ type Source struct {
 	PathStyle bool
 }
 
-// Config ist die vollständige Laufzeitkonfiguration.
+// Config is the complete runtime configuration.
 type Config struct {
 	Listen    string
 	AccessKey string
@@ -27,7 +27,7 @@ type Config struct {
 	Region    string
 	DataDir   string
 	LogLevel  string
-	AccessLog string // leer = aus, "stdout"/"stderr" oder Dateipfad
+	AccessLog string // empty = off, "stdout"/"stderr" or file path
 
 	MultipartMaxAge time.Duration
 	BucketCacheTTL  time.Duration
@@ -35,7 +35,7 @@ type Config struct {
 	Source Source
 }
 
-// Load liest die Konfiguration über getenv (in Tests austauschbar).
+// Load reads the configuration via getenv (replaceable in tests).
 func Load(getenv func(string) string) (Config, error) {
 	var errs []error
 	str := func(key, def string) string {
@@ -47,7 +47,7 @@ func Load(getenv func(string) string) (Config, error) {
 	required := func(key string) string {
 		v := str(key, "")
 		if v == "" {
-			errs = append(errs, fmt.Errorf("%s fehlt", key))
+			errs = append(errs, fmt.Errorf("%s is missing", key))
 		}
 		return v
 	}
@@ -58,7 +58,7 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		b, err := strconv.ParseBool(v)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: ungültiger Wahrheitswert %q", key, v))
+			errs = append(errs, fmt.Errorf("%s: invalid boolean %q", key, v))
 		}
 		return b
 	}
@@ -69,7 +69,7 @@ func Load(getenv func(string) string) (Config, error) {
 		}
 		d, err := time.ParseDuration(v)
 		if err != nil || d < 0 {
-			errs = append(errs, fmt.Errorf("%s: ungültige Dauer %q", key, v))
+			errs = append(errs, fmt.Errorf("%s: invalid duration %q", key, v))
 		}
 		return d
 	}
@@ -93,13 +93,13 @@ func Load(getenv func(string) string) (Config, error) {
 		},
 	}
 	if c.LogLevel != "info" && c.LogLevel != "debug" {
-		errs = append(errs, fmt.Errorf("S3LP_LOG_LEVEL: erlaubt sind info und debug, nicht %q", c.LogLevel))
+		errs = append(errs, fmt.Errorf("S3LP_LOG_LEVEL: must be info or debug, not %q", c.LogLevel))
 	}
 	if err := errors.Join(errs...); err != nil {
-		return Config{}, fmt.Errorf("konfiguration ungültig: %w", err)
+		return Config{}, fmt.Errorf("invalid configuration: %w", err)
 	}
 	return c, nil
 }
 
-// FromEnv liest die Konfiguration aus der Prozessumgebung.
+// FromEnv reads the configuration from the process environment.
 func FromEnv() (Config, error) { return Load(os.Getenv) }

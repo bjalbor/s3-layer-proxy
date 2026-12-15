@@ -8,12 +8,12 @@ import (
 	"github.com/versity/versitygw/s3api/utils"
 	"github.com/versity/versitygw/s3response"
 
-	"s3-layer-proxy/internal/layer"
+	"github.com/bjalbor/s3-layer-proxy/internal/layer"
 )
 
-// requestedChecksum ermittelt Algorithmus und ggf. erwarteten Wert aus den
-// x-amz-checksum-*-Headern eines PUT. Ohne Angabe wird CRC64NVME berechnet
-// (wie AWS und das posix-Backend von versitygw).
+// requestedChecksum determines the algorithm and, if given, the expected value
+// from the x-amz-checksum-* headers of a PUT. Without them CRC64NVME is
+// computed (like AWS and the posix backend of versitygw).
 func requestedChecksum(in s3response.PutObjectInput) (types.ChecksumAlgorithm, string) {
 	for _, c := range []struct {
 		value *string
@@ -44,7 +44,7 @@ func hashType(algo types.ChecksumAlgorithm) utils.HashType {
 	return utils.HashType(strings.ToLower(string(algo)))
 }
 
-// entryChecksum liefert die gespeicherte Checksumme im versitygw-Format.
+// entryChecksum returns the stored checksum in versitygw format.
 func entryChecksum(e layer.Entry) s3response.Checksum {
 	c := s3response.Checksum{
 		Algorithm: types.ChecksumAlgorithm(e.ChecksumAlgorithm),
