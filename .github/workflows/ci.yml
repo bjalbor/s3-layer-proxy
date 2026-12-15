@@ -6,6 +6,8 @@
 #   tag V<x.y.z>.rc.<n>    -> checks, image :<x.y.z>-rc.<n>, GitHub pre-release
 #   tag V<x.y.z>           -> checks, image :<x.y.z> and :latest, GitHub release
 #
+# workflow_dispatch runs the same steps for the selected branch or tag.
+#
 # Release tags are only built if the tagged commit is on main and
 # CHANGELOG.md contains a section "## [<version>]".
 #
@@ -15,6 +17,7 @@ on:
   push:
     branches: [develop, main]
     tags: ["V*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
